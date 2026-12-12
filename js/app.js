@@ -858,21 +858,46 @@
     syncCalibUI();
   }
 
-  function updateLyric() {
+  /* 把当前行滚到容器垂直中心。用 getBoundingClientRect 差值而非 offsetTop：
+     offsetTop 相对 offsetParent（侧边=lyric-panel、沉浸=im-stage），两个容器结构不同，
+     直接拿来设 scrollTop 会整整偏移一个头部高度（实测偏上 80~97px）。
+     用两元素视口坐标差，与 offsetParent / padding 无关，两个容器都准。 */
+  function centerLyric(box, active) {
+    if (!active || !box.clientHeight) return;
+    var br = box.getBoundingClientRect();
+    var ar = active.getBoundingClientRect();
+    var delta = (ar.top + ar.height / 2) - (br.top + br.height / 2);
+    box.scrollTop = Math.max(0, box.scrollTop + delta);
+  }
+  function updateLyric(force) {
     if (!S.lyrics.length) return;
     if (!$('#lyricPanel').classList.contains('open') && !S.immersiveOpen) return;
     var t = audio.currentTime, idx = -1;
     for (var i = 0; i < S.lyrics.length; i++) {
       if (mappedT(S.lyrics[i]) <= t + 0.15) idx = i; else break;
     }
-    if (idx === S.lyricIdx) return;
+    // 两个容器共用 S.lyricIdx：从沉浸切到侧边（或反之）时 idx 没变，
+    // 若不强制刷新，新打开的容器不会滚动到当前行 → 需 force 重滚。
+    if (idx === S.lyricIdx && !force) return;
     S.lyricIdx = idx;
     each(['#lyricBody', '#imLyricBody'], function (box) {
       var ps = box.querySelectorAll('p');
       for (var i = 0; i < ps.length; i++) ps[i].classList.toggle('active', i === idx);
-      var active = ps[idx];
-      if (active) box.scrollTop = Math.max(0, active.offsetTop - box.clientHeight / 2 + active.offsetHeight / 2);
+      centerLyric(box, ps[idx]);
     });
+  }
+  /* 面板打开/切歌后重新居中：动画期间容器高度/位置在变，延迟到动画结束后校准 */
+  function recenterLyric() {
+    requestAnimationFrame(function () {
+      each(['#lyricBody', '#imLyricBody'], function (box) {
+        if (box.clientHeight) centerLyric(box, box.querySelector('p.active'));
+      });
+    });
+    setTimeout(function () {
+      each(['#lyricBody', '#imLyricBody'], function (box) {
+        if (box.clientHeight) centerLyric(box, box.querySelector('p.active'));
+      });
+    }, 360);
   }
 
   /* 创意功能：点歌词跳到那一句，零依赖、零网络请求（反向映射回音频时间轴） */
@@ -1363,7 +1388,7 @@
     var p = $('#lyricPanel');
     var open = p.classList.toggle('open');
     p.setAttribute('aria-hidden', open ? 'false' : 'true');
-    if (open) updateLyric();
+    if (open) { updateLyric(true); recenterLyric(); }
   }
 
   /* ---------------- 音质切换 ----------------
@@ -1502,7 +1527,8 @@
       updatePlayerMeta();
       syncProgress();
       syncPlayState();
-      updateLyric();
+      updateLyric(true);
+      recenterLyric();
     } else {
       // 关闭时焦点若还在沉浸模式内部按钮上，会被 aria-hidden 警告拦截；先移出
       if (el.contains(document.activeElement) && document.activeElement.blur) document.activeElement.blur();
