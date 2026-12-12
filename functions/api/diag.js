@@ -1,38 +1,35 @@
-/* 临时诊断 v4：B站 playurl 拿音频流（用真实cid） */
+/* 临时诊断 v5：B站音频流防盗链测试 */
 var HEADERS = { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' };
-var UA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0 Safari/537.36';
-var BH = { 'User-Agent': UA, 'Referer': 'https://www.bilibili.com/', 'Cookie': 'buvid3=ABCDEF12-3456-7890-ABCD-EF1234567890infoc' };
-
-async function probe(name, url, opts) {
-  var out = { name: name };
-  try {
-    var r = await fetch(url, opts);
-    out.status = r.status;
-    var text = await r.text();
-    try {
-      var j = JSON.parse(text);
-      out.code = j.code;
-      if (j.data && j.data.dash) {
-        var a = j.data.dash.audio || [];
-        out.dash = { dur: j.data.dash.duration, audioCnt: a.length,
-          url0: a[0] ? a[0].baseUrl.slice(0, 110) : null,
-          backup: a[0] ? a[0].backupUrl && a[0].backupUrl[0].slice(0, 80) : null };
-      } else if (j.data && j.data.durl) {
-        out.durl = { cnt: j.data.durl.length, size: j.data.durl[0].size, url0: j.data.durl[0].url.slice(0, 110) };
-      } else out.head = text.slice(0, 150);
-    } catch (e) { out.head = text.slice(0, 150); }
-  } catch (e) { out.error = String((e && e.message) || e); }
-  return out;
-}
+var UA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/120.0 Safari/537.36';
+var BH = { 'User-Agent': UA, 'Referer': 'https://www.bilibili.com/' };
 
 export async function onRequestGet() {
-  var r = [], bv = 'BV1y9yrzpE98', cid = '43917380639';
-  r.push(await probe('playurl-dash-cookie',
-    'https://api.bilibili.com/x/player/playurl?bvid=' + bv + '&cid=' + cid + '&qn=64&fnval=16&fourk=0', { headers: BH }));
-  r.push(await probe('playurl-durl-cookie',
-    'https://api.bilibili.com/x/player/playurl?bvid=' + bv + '&cid=' + cid + '&qn=64&fnval=0&fourk=0', { headers: BH }));
-  r.push(await probe('playurl-dash-nocookie',
-    'https://api.bilibili.com/x/player/playurl?bvid=' + bv + '&cid=' + cid + '&qn=64&fnval=16&fourk=0',
-    { headers: { 'User-Agent': UA, 'Referer': 'https://www.bilibili.com/' } }));
+  var r = [];
+  // 拿真实音频URL
+  var pr = await fetch('https://api.bilibili.com/x/player/playurl?bvid=BV1y9yrzpE98&cid=43917380639&qn=64&fnval=16&fourk=0', { headers: BH });
+  var pj = await pr.json();
+  var audioUrl = pj.data.dash.audio[0].baseUrl;
+  var durl = null;
+  var pr2 = await fetch('https://api.bilibili.com/x/player/playurl?bvid=BV1y9yrzpE98&cid=43917380639&qn=64&fnval=0&fourk=0', { headers: BH });
+  var pj2 = await pr2.json();
+  durl = pj2.data.durl[0].url;
+
+  async function headTest(name, url, headers) {
+    var o = { name: name };
+    try {
+      var res = await fetch(url, { headers: headers, method: 'GET',
+        headers: Object.assign({}, headers || {}, { Range: 'bytes=0-100' }) });
+      o.status = res.status;
+      o.ct = res.headers.get('content-type');
+      o.cr = res.headers.get('content-range');
+      o.len = res.headers.get('content-length');
+      await res.arrayBuffer();
+    } catch (e) { o.error = String((e && e.message) || e); }
+    return o;
+  }
+  r.push(await headTest('audio-noref', audioUrl, {}));
+  r.push(await headTest('audio-biliref', audioUrl, BH));
+  r.push(await headTest('durl-noref', durl, {}));
+  r.push(await headTest('durl-biliref', durl, BH));
   return new Response(JSON.stringify(r, null, 2), { headers: HEADERS });
 }
