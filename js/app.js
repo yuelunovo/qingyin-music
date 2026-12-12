@@ -545,14 +545,19 @@
       return false;
     }).then(function (hit) {
       if (hit || !S.online) return;
-      return meta(track).then(function (m) {
-        if (!m.lrc) throw new Error('无歌词');
-        return Source.lyric(m.lrc);
-      }).then(function (text) {
-        if (!text) throw new Error('无歌词');
-        CacheDB.put('lyrics', { id: key, text: text, at: Date.now() });
-        if (S.current === track) applyLyric(text);
-      });
+      // 歌词地址由 id/server 直接构造，不依赖音源直链解析（音源波动曾导致歌词连带失败）
+      var lrcUrl = track.lrc || Source.lyricUrl(track);
+      if (lrcUrl) {
+        return Source.lyric(lrcUrl).then(function (text) {
+          if (text && text.indexOf('[') > -1) return text;
+          throw new Error('歌词为空');
+        });
+      }
+      throw new Error('无歌词地址');
+    }).then(function (text) {
+      if (!text) return;
+      CacheDB.put('lyrics', { id: key, text: text, at: Date.now() });
+      if (S.current === track) applyLyric(text);
     }).catch(function () {
       if (S.current === track) $('#lyricBody').innerHTML = '<p class="lyric-empty">暂无歌词</p>';
     });
@@ -619,14 +624,16 @@
     if (!silent) toast('开始缓存：' + t.n);
     var btn = $('#btnCache');
     if (btn) btn.classList.add('on');
+    // 歌词地址独立构造：音源解析失败也不影响歌词缓存
+    var lrcUrl = t.lrc || Source.lyricUrl(t);
+    var lyricP = lrcUrl
+      ? Source.lyric(lrcUrl).then(function (text) {
+          if (text && text.indexOf('[') > -1) return CacheDB.put('lyrics', { id: key, text: text, at: Date.now() });
+        }).catch(function () {})
+      : Promise.resolve();
     return meta(t).then(function (m) {
       // 音频与歌词并行缓存：歌词失败不影响音频缓存成功
       var audioP = Source.download(m.url, function (pct) { if (!silent) setStatus('缓存 ' + pct + '%'); });
-      var lyricP = m.lrc
-        ? Source.lyric(m.lrc).then(function (text) {
-            if (text) return CacheDB.put('lyrics', { id: key, text: text, at: Date.now() });
-          }).catch(function () {})
-        : Promise.resolve();
       return Promise.all([audioP, lyricP]).then(function (r) { return r[0]; });
     }).then(function (blob) {
       if (blob.size < 10000) throw new Error('音频内容异常');

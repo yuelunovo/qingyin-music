@@ -161,6 +161,15 @@
   }
 
   var Source = {
+    /* 歌词地址：只依赖 id/server，与音源直链解析解耦。
+       即使音源(a=url / type=song)波动或 VIP 无直链，歌词照样能取。 */
+    lyricUrl: function (track) {
+      if (!track || !track.id) return '';
+      if (track.lrc) return String(track.lrc).replace(/^http:\/\//, 'https://');
+      var server = track.s === 'kugou' ? 'kugou' : (track.s === 'netease' ? 'netease' : 'tencent');
+      return METING[0] + '?server=' + server + '&type=lrc&id=' + encodeURIComponent(track.id);
+    },
+
     /* 关键词搜索，主源 Worker 网关，失败回退 QQ/酷狗 JSONP。page 从 1 开始。 */
     search: function (keyword, page, limit) {
       page = page || 1;
@@ -209,10 +218,12 @@
       return metingMeta(track, server, pic);
     },
 
-    /* 歌词文本 */
+    /* 歌词文本：no-store 避免缓存住空响应；Type=001 直取，无需音源解析 */
     lyric: function (url) {
       if (!url) return Promise.resolve('');
-      return fetchText(url).catch(function () { return ''; });
+      return fetch(url, { mode: 'cors', cache: 'no-store' })
+        .then(function (r) { if (!r.ok) throw new Error('HTTP ' + r.status); return r.text(); })
+        .catch(function () { return ''; });
     },
 
     /* 探测音频是否可用（HEAD/Range），弱网下给 UI 明确反馈 */
