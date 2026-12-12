@@ -239,10 +239,10 @@
     var v = $('#view');
     if (!q) {
       v.innerHTML = '<div class="section"><div class="section-head"><h2>搜索<small>全网曲库</small></h2></div>' +
-        '<p style="color:var(--muted);font-size:12px;margin:0 0 18px">输入歌名或歌手。本地曲库先出结果，随后补充全网搜索；冷门曲目同样支持。</p>' +
+        '<p style="color:var(--muted);font-size:12px;margin:0 0 18px">输入歌名或歌手，全网实时搜索。热门与小众一视同仁；搜过的词会留下缓存，断网也能找。</p>' +
         '<div class="card-grid">' + ['Mili', 'ヨルシカ', 'Kikuo', 'Ado', 'Reol', 'SAIKAI'].map(function (k, i) {
           return '<button class="card" data-hot="' + esc(k) + '"><div class="card-art g' + i + '"><svg><use href="#i-search"/></svg></div>' +
-            '<div class="card-title">' + esc(k) + '</div><div class="card-sub">热门搜索</div></button>';
+            '<div class="card-title">' + esc(k) + '</div><div class="card-sub">试试这些</div></button>';
         }).join('') + '</div></div>';
       $$('[data-hot]', v).forEach(function (b) {
         b.onclick = function () { $('#searchInput').value = b.dataset.hot; doSearch(b.dataset.hot); };
