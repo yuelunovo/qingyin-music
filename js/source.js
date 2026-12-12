@@ -244,10 +244,11 @@
       ).then(parseTracks).catch(function () { return legacy(); });
     },
 
-    /* 解析播放地址：Worker 优先 → 同源 EdgeOne → Meting。
-       网易云直链端点对 EdgeOne 数据中心出口一律返回 code:404，只有 Worker(Cloudflare) 出口
-       能拿到真实直链；且浏览器在国内访问 Worker 域名可达，故 Worker 作主源，
-       同源 /api/url 保留为兜底（其内部也尝试 Worker，双保险）。 */
+    /* 解析播放地址：同源优先 → Worker → Meting。
+       同源 /api/url 在服务端经 Worker 出口解析网易云直链，稳定可达且国内直连快。
+       浏览器直连 Worker 域名在国内常被 ERR_CONNECTION_RESET（GFW/运营商重置），
+       绝不能作为主源——否则每次播放都要等连接失败再回落，表现为"音源不可用"。
+       Worker 只在同源失败时兜底。 */
     meta: function (track, br) {
       var server = track.s === 'kugou' ? 'kugou' : (track.s === 'netease' ? 'netease' : 'tencent');
       var wb = workerBase();
@@ -256,22 +257,8 @@
 
       function meting() { return metingMeta(track, server, pic); }
 
-      function sameOrigin() {
-        var api = '/api/url?server=' + encodeURIComponent(server) + '&id=' + encodeURIComponent(track.id) + '&br=' + encodeURIComponent(br);
-        return withTimeout(
-          fetch(api, { mode: 'cors', cache: 'no-store' }).then(function (r) {
-            if (!r.ok) throw new Error('HTTP ' + r.status);
-            return r.text();
-          }), TIMEOUT
-        ).then(function (text) {
-          var d = unwrap(text);
-          if (!d || !d.url) throw new Error('同源未解析到直链');
-          return { url: urlAsHttps(d.url), pic: pic, lrc: track.lrc || '', br: d.br };
-        });
-      }
-
-      // Worker 主源：直接带音质参数拿直链
-      if (wb) {
+      function worker() {
+        if (!wb) return Promise.reject(new Error('无 Worker'));
         return withTimeout(
           fetchText(wb + '/?a=url&server=' + encodeURIComponent(server) +
             '&id=' + encodeURIComponent(track.id) + '&br=' + encodeURIComponent(br)), TIMEOUT
@@ -279,9 +266,21 @@
           var d = unwrap(text);
           if (!d || !d.url) throw new Error(d && d.error || 'Worker 无直链');
           return { url: urlAsHttps(d.url), pic: pic || (track.pic || ''), lrc: d.lrc || track.lrc || '', br: d.br };
-        }).catch(function () { return sameOrigin().catch(meting); });
+        });
       }
-      return sameOrigin().catch(meting);
+
+      // 同源主源：EdgeOne 服务端已通过 Worker 出口拿到直链，浏览器直连同源快且稳
+      var api = '/api/url?server=' + encodeURIComponent(server) + '&id=' + encodeURIComponent(track.id) + '&br=' + encodeURIComponent(br);
+      return withTimeout(
+        fetch(api, { mode: 'cors', cache: 'no-store' }).then(function (r) {
+          if (!r.ok) throw new Error('HTTP ' + r.status);
+          return r.text();
+        }), TIMEOUT
+      ).then(function (text) {
+        var d = unwrap(text);
+        if (!d || !d.url) throw new Error('同源未解析到直链');
+        return { url: urlAsHttps(d.url), pic: pic, lrc: track.lrc || '', br: d.br };
+      }).catch(function () { return worker().catch(meting); });
     },
 
     /* 歌词文本：no-store 避免缓存住空响应；直取 Meting，不经过 Worker 网关 */
