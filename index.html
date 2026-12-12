@@ -6,7 +6,7 @@
 <meta name="theme-color" content="#0b0e11">
 <meta name="description" content="轻音 - 免费、免登录、高音质。极轻量音乐播放器，弱网与离线依然流畅。">
 <link rel="manifest" href="manifest.webmanifest">
-<link rel="stylesheet" href="css/style.css?v=15">
+<link rel="stylesheet" href="css/style.css?v=16">
 <title>轻音 · 免费听歌</title>
 </head>
 <body>
@@ -127,6 +127,12 @@
 <div class="lyric-panel" id="lyricPanel" aria-hidden="true">
   <div class="lyric-head">
     <div><strong id="lyricTitle">歌词</strong><span id="lyricSub"></span></div>
+    <div class="lyric-calib">
+      <button class="calib-btn" id="lyricCalMinus" title="歌词提前2秒">−</button>
+      <span id="lyricOffsetVal">0s</span>
+      <button class="calib-btn" id="lyricCalPlus" title="歌词延后2秒">＋</button>
+      <button class="calib-reset" id="lyricCalReset" title="重置校准">↺</button>
+    </div>
     <button class="icon-btn" id="lyricClose" aria-label="关闭歌词"><svg><use href="#i-close"/></svg></button>
   </div>
   <div class="lyric-body" id="lyricBody"><p class="lyric-empty">暂无歌词</p></div>
@@ -162,7 +168,15 @@
       <p class="im-disc-hint">沉浸听歌 · Esc 退出</p>
     </div>
     <div class="im-lyric-col">
-      <div class="im-lyric-head"><span>歌词</span><small>点击歌词可跳转</small></div>
+      <div class="im-lyric-head">
+        <span>歌词</span><small>点击歌词可跳转</small>
+        <span class="lyric-calib im-calib">
+          <button class="calib-btn" id="imLyricCalMinus" title="歌词提前2秒">−</button>
+          <span id="imLyricOffsetVal">0s</span>
+          <button class="calib-btn" id="imLyricCalPlus" title="歌词延后2秒">＋</button>
+          <button class="calib-reset" id="imLyricCalReset" title="重置校准">↺</button>
+        </span>
+      </div>
       <div class="lyric-body im-lyric" id="imLyricBody"><p class="lyric-empty">选一首歌开始</p></div>
     </div>
   </div>
@@ -197,8 +211,8 @@
    本地 / HTTP 部署留空即可，缓存会直连音源。 */
 window.QINGYIN_CACHE_WORKER = 'https://cache.yuelunovo.dpdns.org/';
 </script>
-<script src="js/source.js?v=15"></script>
-<script src="js/db.js?v=15"></script>
-<script src="js/app.js?v=15"></script>
+<script src="js/source.js?v=16"></script>
+<script src="js/db.js?v=16"></script>
+<script src="js/app.js?v=16"></script>
 </body>
 </html>

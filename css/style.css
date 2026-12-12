@@ -231,9 +231,18 @@ input[type=range]::-moz-range-thumb{width:11px;height:11px;border:0;border-radiu
   transform:translateX(102%);transition:transform .32s var(--ease);
 }
 .lyric-panel.open{transform:translateX(0)}
-.lyric-head{display:flex;align-items:center;justify-content:space-between;padding:22px 22px 16px;border-bottom:1px solid var(--line)}
+.lyric-head{display:flex;align-items:center;gap:8px;padding:22px 22px 16px;border-bottom:1px solid var(--line)}
 .lyric-head strong{display:block;font-size:15px}
+.lyric-head>div:first-child{flex:1;min-width:0}
 .lyric-head span{display:block;font-size:11px;color:var(--muted);margin-top:2px}
+/* 歌词时间轴校准：±2s 微调 + 重置，解决歌词/音频长度不匹配导致的错位 */
+.lyric-calib{display:flex!important;align-items:center;gap:2px;flex:none;margin-top:0!important;
+  background:rgba(255,255,255,.04);border:1px solid var(--line);border-radius:8px;padding:2px 3px}
+.lyric-calib .calib-btn,.lyric-calib .calib-reset{width:22px;height:22px;display:flex;align-items:center;justify-content:center;
+  border:0;background:transparent;color:var(--muted);font-size:14px;line-height:1;cursor:pointer;border-radius:5px;padding:0}
+.lyric-calib .calib-reset{font-size:15px}
+.lyric-calib .calib-btn:hover,.lyric-calib .calib-reset:hover{background:rgba(255,255,255,.1);color:var(--text)}
+.lyric-calib>span{min-width:30px;text-align:center;font-size:10px;color:var(--muted);margin:0;font-variant-numeric:tabular-nums}
 .lyric-body{flex:1;overflow-y:auto;padding:28px 26px 80px;scroll-behavior:smooth}
 .lyric-body p{margin:0 0 18px;font-size:14px;line-height:1.8;color:var(--muted);transition:color .25s,transform .25s}
 .lyric-body p.active{color:var(--text);font-weight:600;transform:translateX(4px)}
@@ -290,9 +299,15 @@ input[type=range]::-moz-range-thumb{width:11px;height:11px;border:0;border-radiu
   box-shadow:0 0 0 2px rgba(255,255,255,.1);transform:translate(-50%,-50%)}
 .im-disc-hint{margin:0;font-size:11px;letter-spacing:1.5px;color:var(--faint)}
 .im-lyric-col{display:flex;flex-direction:column;min-height:0;max-height:min(60vh,560px)}
-.im-lyric-head{display:flex;align-items:baseline;gap:10px;padding:0 4px 10px;color:var(--muted)}
+.im-lyric-head{display:flex;align-items:center;gap:10px;padding:0 4px 10px;color:var(--muted)}
 .im-lyric-head span{font-size:12px;letter-spacing:2px}
 .im-lyric-head small{font-size:10px;color:var(--faint)}
+.im-lyric-head .im-calib{margin-left:auto;letter-spacing:0}
+.im-calib>span{letter-spacing:0!important;font-size:10px!important}
+.im-calib .calib-btn,.im-calib .calib-reset{width:22px;height:22px;display:flex;align-items:center;justify-content:center;
+  border:0;background:rgba(255,255,255,.06);color:var(--muted);font-size:14px;line-height:1;cursor:pointer;border-radius:5px;padding:0}
+.im-calib .calib-reset{font-size:15px}
+.im-calib .calib-btn:hover,.im-calib .calib-reset:hover{background:rgba(255,255,255,.16);color:var(--text)}
 .im-lyric{flex:1;min-height:0;padding:8px 8px 60px;
   -webkit-mask-image:linear-gradient(to bottom,transparent,#000 9%,#000 84%,transparent);
   mask-image:linear-gradient(to bottom,transparent,#000 9%,#000 84%,transparent)}

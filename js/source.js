@@ -227,11 +227,8 @@
         return tracks;
       }
       function legacy() {
-        if (workerBase()) {
-          return withTimeout(fetchText(workerBase() + '/?a=search&q=' + q + '&p=' + page + '&n=' + limit), TIMEOUT)
-            .then(parseTracks)
-            .catch(function () { return searchFallback(q, page, limit); });
-        }
+        // 同源失败直接走 JSONP/酷狗兜底：Worker 域名在国内常 QUIC 超时，
+        // 加它只会让搜索转圈十几秒（日志里 QUIC_NETWORK_IDLE_TIMEOUT）。
         return searchFallback(q, page, limit);
       }
 
@@ -259,9 +256,10 @@
 
       function worker() {
         if (!wb) return Promise.reject(new Error('无 Worker'));
+        // Worker 域名在国内常遭 QUIC 空闲超时，给短超时避免干等十几秒
         return withTimeout(
           fetchText(wb + '/?a=url&server=' + encodeURIComponent(server) +
-            '&id=' + encodeURIComponent(track.id) + '&br=' + encodeURIComponent(br)), TIMEOUT
+            '&id=' + encodeURIComponent(track.id) + '&br=' + encodeURIComponent(br), 6000)
         ).then(function (text) {
           var d = unwrap(text);
           if (!d || !d.url) throw new Error(d && d.error || 'Worker 无直链');
@@ -269,20 +267,26 @@
         });
       }
 
-      // 同源主源：EdgeOne 服务端已通过 Worker 出口拿到直链，浏览器直连同源快且稳
+      // 同源主源：EdgeOne 服务端已通过 Worker 出口拿到直链，浏览器直连同源快且稳。
+      // 偶发抖动时先同源重试一次（换 no-store 请求），不要立刻跳到 QUIC 不稳的 Worker。
       var api = '/api/url?server=' + encodeURIComponent(server) + '&id=' + encodeURIComponent(track.id) + '&br=' + encodeURIComponent(br);
-      return withTimeout(
-        fetch(api, { mode: 'cors', cache: 'no-store' }).then(function (r) {
-          if (!r.ok) throw new Error('HTTP ' + r.status);
-          return r.text();
-        }), TIMEOUT
-      ).then(function (text) {
-        var d = unwrap(text);
-        if (!d || !d.url) throw new Error('同源未解析到直链');
-        return { url: urlAsHttps(d.url), pic: pic, lrc: track.lrc || '', br: d.br };
-      }).catch(function () {
-        return worker().catch(function () {
-          return meting().catch(function () { return Source.biliMeta(track); });
+      function sameOrigin() {
+        return withTimeout(
+          fetch(api, { mode: 'cors', cache: 'no-store' }).then(function (r) {
+            if (!r.ok) throw new Error('HTTP ' + r.status);
+            return r.text();
+          }), TIMEOUT
+        ).then(function (text) {
+          var d = unwrap(text);
+          if (!d || !d.url) throw new Error('同源未解析到直链');
+          return { url: urlAsHttps(d.url), pic: pic, lrc: track.lrc || '', br: d.br };
+        });
+      }
+      return sameOrigin().catch(function () {
+        return sameOrigin().catch(function () {   // 同源二次尝试（抖动恢复）
+          return worker().catch(function () {      // Worker 兜底（短超时）
+            return meting().catch(function () { return Source.biliMeta(track); });
+          });
         });
       });
     },

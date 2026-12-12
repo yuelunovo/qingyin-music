@@ -44,7 +44,9 @@
     metaCache: {}, objectUrl: null, coverUrls: {}, lyrics: [], lyricIdx: -1,
     autoCache: load('qy.autocache', true), cacheRows: [],
     immersiveOpen: false, sleepMin: 0, sleepTimer: null, cachingKey: null,
-    quality: load('qy.quality', 'high'), downloading: false
+    quality: load('qy.quality', 'high'), downloading: false,
+    srcFailCount: 0, srcFailKey: '', biliPlaying: null,
+    lyricScale: 1, lyricOffset: 0
   };
   var QUALITY_LABEL = { standard: '标准', high: '高品质', lossless: '无损' };
   var audio = $('#audio');
@@ -399,6 +401,8 @@
     if (!track) return;
     stopAudio();
     S.current = track;
+    S.biliPlaying = null;
+    S.srcFailKey = ''; S.srcFailCount = 0;
     var key = (track.s || 'tencent') + ':' + track.id;
     S.index = S.queue.findIndex(function (t) { return t.id === track.id && (t.s || 'tencent') === (track.s || 'tencent'); });
     updatePlayerMeta();
@@ -453,6 +457,8 @@
     setStatus('正在搜索B站完整版…');
     Source.biliMeta(track).then(function (m) {
       if (S.current !== track) return;
+      S.biliPlaying = m;
+      S.srcFailKey = ''; S.srcFailCount = 0;
       audio.src = m.url;
       audio.play().catch(function () { toast('B站音源播放失败，点击重试'); });
       setStatus('B站完整版 · ' + (m.title || '').slice(0, 18));
@@ -585,7 +591,11 @@
 
   audio.addEventListener('play', function () { S.playing = true; syncPlayState(); });
   audio.addEventListener('pause', function () { S.playing = false; syncPlayState(); });
-  audio.addEventListener('loadedmetadata', syncProgress);
+  audio.addEventListener('loadedmetadata', function () {
+    syncProgress();
+    // 音频时长就位后重算歌词对齐（歌词可能先于音频加载完成）
+    if (S.lyrics.length) { calcLyricScale(); S.lyricIdx = -1; updateLyric(); }
+  });
   audio.addEventListener('timeupdate', function () {
     // 播放已在推进，若状态文字还停留在"加载中/缓存中"则恢复，避免卡住
     if (S.current && !S.cachingKey && /加载中|音源失效|缓存 \d+%/.test($('#pArtist').textContent)) updatePlayerMeta();
@@ -599,17 +609,31 @@
   });
   audio.addEventListener('error', function () {
     if (!audio.src) return;
-    setStatus('音源失效，正在重试…');
-    if (S.current && S.online) {
-      var t = S.current;
-      setTimeout(function () {
-        if (S.current !== t) return;
-        meta(t, true).then(function (m) {
-          if (S.current !== t) return;
-          audio.src = m.url; audio.play().catch(function () { setStatus('音源不可用'); });
-        }).catch(function () { setStatus('音源不可用'); });
-      }, 800);
+    var src = audio.src;
+    // 熔断：同一地址连续失败超过 2 次就停止，避免带时效签名的 B站 URL 失效后
+    // error→meta→biliMeta→新B站URL→再error 的死循环（日志里同一 URL 反复 403/567）。
+    if (S.srcFailKey === src) S.srcFailCount++;
+    else { S.srcFailKey = src; S.srcFailCount = 1; }
+    if (S.srcFailCount > 2 || !S.online) {
+      S.playing = false; syncPlayState();
+      setStatus('音源不可用');
+      return;
     }
+    setStatus('音源失效，正在重试 ' + S.srcFailCount + '/2…');
+    if (!S.current) return;
+    var t = S.current;
+    setTimeout(function () {
+      if (S.current !== t || audio.src !== src) return;
+      // B站源失败：只重新解析 B站（拿新签名地址），绝不走 meta（会 fallback 回 B站形成循环）
+      var task = S.biliPlaying
+        ? Source.biliMeta(t).then(function (m) { return { url: m.url }; })
+        : meta(t, true);
+      task.then(function (m) {
+        if (S.current !== t) return;
+        audio.src = m.url;
+        audio.play().catch(function () { setStatus('音源不可用'); });
+      }).catch(function () { setStatus('音源不可用'); });
+    }, 700);
   });
 
   /* 真正开始播放后恢复状态文字（清除"加载中…"）；并延迟自动缓存 */
@@ -680,14 +704,42 @@
     });
   }
 
+  /* 歌词对齐层：歌词时间轴(spanned by LRC)与音频实际时长常常不一致
+     （试听片段 45s vs 完整歌词 275s、B站完整版 311s vs 歌词 275s），
+     直接用 audio.currentTime 比歌词原始时间戳就会整体错位。
+     统一映射：audioT ≈ l.t * scale + offset
+       scale  = 音频时长 / 歌词跨度（自动算，限幅 0.4~3，防极端）
+       offset = 用户手动微调秒数（按歌曲持久化）
+     offset 手动校准解决"整体偏移"；scale 自动适配解决"长度不匹配"。 */
+  function lyricKey() {
+    return S.current ? (S.current.s || 'tencent') + ':' + S.current.id : '';
+  }
+  function loadLyricOffset() {
+    var k = lyricKey();
+    S.lyricOffset = k ? (load('qy.lyricoff.' + k, 0) || 0) : 0;
+  }
+  function calcLyricScale() {
+    if (!S.lyrics.length) return;
+    var d = audio.duration;
+    var last = S.lyrics[S.lyrics.length - 1].t;
+    if (!isFinite(d) || d <= 0 || last <= 0) { S.lyricScale = 1; return; }
+    var s = d / last;
+    // 轻微差异(<8%)不缩放，避免正常歌词被无谓拉伸；限幅防试听片段把歌词压成飞快
+    S.lyricScale = (s > 0.92 && s < 1.08) ? 1 : Math.max(0.4, Math.min(3, s));
+  }
+  function mappedT(l) { return l.t * S.lyricScale + S.lyricOffset; }
+
   function applyLyric(text) {
     S.lyrics = parseLRC(text);
     if (!S.lyrics.length) { setLyricHTML('<p class="lyric-empty">暂无歌词</p>'); return; }
+    loadLyricOffset();
+    calcLyricScale();
     setLyricHTML(S.lyrics.map(function (l, i) {
       return '<p data-i="' + i + '">' + esc(l.text) + '</p>';
     }).join(''));
     S.lyricIdx = -1;
     updateLyric();
+    syncCalibUI();
   }
 
   function updateLyric() {
@@ -695,7 +747,7 @@
     if (!$('#lyricPanel').classList.contains('open') && !S.immersiveOpen) return;
     var t = audio.currentTime, idx = -1;
     for (var i = 0; i < S.lyrics.length; i++) {
-      if (S.lyrics[i].t <= t + 0.15) idx = i; else break;
+      if (mappedT(S.lyrics[i]) <= t + 0.15) idx = i; else break;
     }
     if (idx === S.lyricIdx) return;
     S.lyricIdx = idx;
@@ -707,17 +759,43 @@
     });
   }
 
-  /* 创意功能：点歌词跳到那一句，零依赖、零网络请求 */
+  /* 创意功能：点歌词跳到那一句，零依赖、零网络请求（反向映射回音频时间轴） */
   function bindLyricJump(sel) {
     $(sel).addEventListener('click', function (e) {
       var p = e.target.closest && e.target.closest('p[data-i]');
       if (!p || !S.current || !audio.duration) return;
       var l = S.lyrics[Number(p.getAttribute('data-i'))];
       if (!l) return;
-      audio.currentTime = Math.min(l.t + 0.02, Math.max(0, audio.duration - 0.2));
+      audio.currentTime = Math.min(Math.max(0, mappedT(l) + 0.02), Math.max(0, audio.duration - 0.2));
       if (audio.paused) audio.play().catch(function () {});
       updateLyric();
     });
+  }
+
+  /* 歌词时间轴手动校准：offset 按歌曲持久化，±2s 步进，实时重渲染 */
+  function adjustLyricOffset(delta) {
+    if (!S.current) { toast('请先播放一首歌'); return; }
+    S.lyricOffset = Math.max(-120, Math.min(120, S.lyricOffset + delta));
+    save('qy.lyricoff.' + lyricKey(), S.lyricOffset);
+    S.lyricIdx = -1;
+    updateLyric();
+    syncCalibUI();
+    toast('歌词校准 ' + (S.lyricOffset > 0 ? '+' : '') + S.lyricOffset.toFixed(0) + 's');
+  }
+  function resetLyricAlign() {
+    if (!S.current) return;
+    var k = lyricKey();
+    try { localStorage.removeItem('qy.lyricoff.' + k); } catch (e) {}
+    S.lyricOffset = 0;
+    calcLyricScale();
+    S.lyricIdx = -1;
+    updateLyric();
+    syncCalibUI();
+    toast('歌词校准已重置');
+  }
+  function syncCalibUI() {
+    var txt = (S.lyricOffset > 0 ? '+' : '') + S.lyricOffset.toFixed(0) + 's';
+    each(['#lyricOffsetVal', '#imLyricOffsetVal'], function (el) { el.textContent = txt; });
   }
 
   /* ---------------- 收藏 / 最近 / 缓存 ---------------- */
@@ -904,6 +982,10 @@
     });
     bindLyricJump('#lyricBody');
     bindLyricJump('#imLyricBody');
+    each(['#lyricCalMinus', '#imLyricCalMinus'], function (b) { b.onclick = function () { adjustLyricOffset(-2); }; });
+    each(['#lyricCalPlus', '#imLyricCalPlus'], function (b) { b.onclick = function () { adjustLyricOffset(2); }; });
+    each(['#lyricCalReset', '#imLyricCalReset'], function (b) { b.onclick = resetLyricAlign; });
+    syncCalibUI();
 
     $('#btnLyric').onclick = toggleLyric;
     $('#pCover').onclick = function () { toggleImmersive(true); };
@@ -1065,6 +1147,9 @@
       syncProgress();
       syncPlayState();
       updateLyric();
+    } else {
+      // 关闭时焦点若还在沉浸模式内部按钮上，会被 aria-hidden 警告拦截；先移出
+      if (el.contains(document.activeElement) && document.activeElement.blur) document.activeElement.blur();
     }
   }
 
