@@ -40,11 +40,15 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
     await send('Runtime.enable'); await send('Page.enable');
     await send('Network.enable');
     const netFail = [];
+    const apiResp = [];
     const reqUrl = {};
     ws.addEventListener('message', (e) => {
       const m = JSON.parse(e.data);
       if (m.method === 'Network.requestWillBeSent') reqUrl[m.params.requestId] = m.params.request.url;
       if (m.method === 'Network.loadingFailed') netFail.push(m.params.errorText + ' :: ' + (reqUrl[m.params.requestId] || '?').slice(0, 120));
+      if (m.method === 'Network.responseReceived' && /\/api\/url/.test(m.params.response.url)) {
+        apiResp.push('api/url status=' + m.params.response.status);
+      }
     });
     await send('Page.navigate', { url: SITE });
     await sleep(4500);
@@ -53,18 +57,26 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
     await sleep(4500);
     logs.length = 0; netFail.length = 0;
 
-    // 搜索晴天
-    await ev(`(()=>{var i=document.querySelector('#searchInput');i.value='晴天';i.dispatchEvent(new Event('input',{bubbles:true}));})()`);
+    // 搜索晴天：真实键盘输入，走正常搜索流程
+    await ev(`(()=>{var i=document.querySelector('#searchInput');i.focus();i.value='';})()`);
+    await send('Input.insertText', { text: '晴天' });
+    await sleep(500);
+    await send('Input.dispatchKeyEvent', { type: 'keyDown', key: 'Enter', code: 'Enter', windowsVirtualKeyCode: 13, nativeVirtualKeyCode: 13 });
+    await send('Input.dispatchKeyEvent', { type: 'keyUp', key: 'Enter', code: 'Enter', windowsVirtualKeyCode: 13, nativeVirtualKeyCode: 13 });
     await sleep(5000);
     const info = await ev(`(function(){
       var r=document.querySelector('.track-row');
       if(!r) return {rows:0};
       var b=r.getBoundingClientRect();
+      var x=b.x+b.width/2,y=b.y+b.height/2;
+      var el=document.elementFromPoint(x,y);
       return {rows:document.querySelectorAll('.track-row').length,id:r.getAttribute('data-id'),source:r.getAttribute('data-source'),
-        x:b.x+b.width/2,y:b.y+b.height/2,text:r.innerText.replace(/\\n/g,' ').slice(0,50)};
+        x:x,y:y,text:r.innerText.replace(/\\n/g,' ').slice(0,50),
+        hit:el?el.tagName+'.'+el.className+'#'+el.id:null,inRow:el?!!el.closest('.track-row'):false};
     })()`);
     console.log('[第一行]', JSON.stringify(info));
-    logs.length = 0; netFail.length = 0;
+    console.log('[JS版本]', await ev(`[...document.scripts].map(s=>s.src).filter(s=>s.includes('source.js'))[0]`));
+    logs.length = 0; netFail.length = 0; apiResp.length = 0;
 
     if (info.rows) {
       await send('Input.dispatchMouseEvent', { type: 'mousePressed', x: info.x, y: info.y, button: 'left', clickCount: 1 });
@@ -73,6 +85,7 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
       const st = await ev(`(function(){var a=document.querySelector('#audio');return {paused:a.paused,t:+a.currentTime.toFixed(1),dur:a.duration,ready:a.readyState,err:a.error&&a.error.code,src:(a.currentSrc||'').slice(0,80),net:a.networkState};})()`);
       console.log('[播放状态]', JSON.stringify(st));
     }
+    console.log('[apiResp]', JSON.stringify(apiResp));
     console.log('[console]', JSON.stringify(logs.slice(-15)));
     console.log('[netFail]', JSON.stringify(netFail.slice(-10)));
   } catch (e) { console.error('异常:', e.message); }

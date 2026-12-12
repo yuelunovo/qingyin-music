@@ -280,7 +280,38 @@
         var d = unwrap(text);
         if (!d || !d.url) throw new Error('同源未解析到直链');
         return { url: urlAsHttps(d.url), pic: pic, lrc: track.lrc || '', br: d.br };
-      }).catch(function () { return worker().catch(meting); });
+      }).catch(function () {
+        return worker().catch(function () {
+          return meting().catch(function () { return Source.biliMeta(track); });
+        });
+      });
+    },
+
+    /* B站完整版音源：用歌名+歌手搜B站视频，取播放量最高的版本，解析成同源代理音频流。
+       用于绕开网易云对热门歌的 30/45 秒试听限制。仅在常规音源失败或用户主动选择时调用，
+       不参与常规加载路径，不拖慢正常播放。返回同源 /api/bili 代理地址（带 Referer 才能播）。 */
+    biliMeta: function (track) {
+      var q = String((track && track.n) || '').trim();
+      if (!q) return Promise.reject(new Error('缺少歌名'));
+      if (track && track.a) q += ' ' + String(track.a).split(/\s*\/\s*/)[0];
+      return withTimeout(
+        fetch('/api/bili?a=search&q=' + encodeURIComponent(q) + '&p=1', { cache: 'no-store' })
+          .then(function (r) { return r.json(); }), TIMEOUT
+      ).then(function (d) {
+        var list = (d && d.tracks) || [];
+        if (!list.length) throw new Error('B站无相关完整版');
+        var pick = list[0];
+        return withTimeout(
+          fetch('/api/bili?a=url&bvid=' + encodeURIComponent(pick.id), { cache: 'no-store' })
+            .then(function (r) { return r.json(); }), TIMEOUT
+        ).then(function (u) {
+          if (!u || !u.url) throw new Error('B站音频解析失败');
+          return {
+            url: u.url, pic: pick.pic || '', lrc: '', dur: u.dur || 0, br: 0,
+            from: 'bilibili', bvid: pick.id, title: pick.n
+          };
+        });
+      });
     },
 
     /* 歌词文本：no-store 避免缓存住空响应；直取 Meting，不经过 Worker 网关 */

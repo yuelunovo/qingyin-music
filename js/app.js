@@ -445,6 +445,28 @@
     renderView();
   }
 
+  /* 换用 B站完整版：网易云对热门歌常只给 30/45 秒试听，这里用同名在 B站搜完整视频音轨。
+     不走 Source.meta 缓存（B站直链带时效），拿到后直接播放并同步播放器信息。 */
+  function useBiliFull() {
+    if (!S.current) { toast('请先播放一首歌'); return; }
+    var track = S.current;
+    setStatus('正在搜索B站完整版…');
+    Source.biliMeta(track).then(function (m) {
+      if (S.current !== track) return;
+      audio.src = m.url;
+      audio.play().catch(function () { toast('B站音源播放失败，点击重试'); });
+      setStatus('B站完整版 · ' + (m.title || '').slice(0, 18));
+      // 更新封面为 B站视频封面（若有）
+      if (m.pic) {
+        each(['#pCoverImg', '#imCoverImg'], function (img) { if (img) img.src = m.pic; });
+      }
+      toast('已切换B站完整版：' + (m.title || track.n).slice(0, 24));
+    }).catch(function (e) {
+      toast('B站未找到可用完整版：' + (e.message || '未知错误'));
+      setStatus('');
+    });
+  }
+
   /* 底部播放器与沉浸模式共用同一份状态：所有控件一次同步，避免两处 UI 打架 */
   function each(list, fn) { list.forEach(function (sel) { var el = $(sel); if (el) fn(el); }); }
 
@@ -866,6 +888,7 @@
       b.onclick = function () { if (S.current) cacheTrack(S.current); };
     });
     each(['#btnQuality', '#imQuality'], function (b) { b.onclick = cycleQuality; });
+    each(['#btnBili', '#imBili'], function (b) { b.onclick = useBiliFull; });
     each(['#btnDownload', '#imDownload'], function (b) { b.onclick = openDownloadDialog; });
     $('#dlClose').onclick = closeDownloadDialog;
     $('#dlCancel').onclick = closeDownloadDialog;

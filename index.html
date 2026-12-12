@@ -6,7 +6,7 @@
 <meta name="theme-color" content="#0b0e11">
 <meta name="description" content="轻音 - 免费、免登录、高音质。极轻量音乐播放器，弱网与离线依然流畅。">
 <link rel="manifest" href="manifest.webmanifest">
-<link rel="stylesheet" href="css/style.css?v=14">
+<link rel="stylesheet" href="css/style.css?v=15">
 <title>轻音 · 免费听歌</title>
 </head>
 <body>
@@ -38,6 +38,7 @@
   <symbol id="i-moon" viewBox="0 0 24 24"><path d="M20 14.5A8.5 8.5 0 0 1 9.5 4 8.5 8.5 0 1 0 20 14.5Z"/></symbol>
   <symbol id="i-quality" viewBox="0 0 24 24"><path d="M4 16V9m4 9V6m4 11v-5m4 7V7m4 10v-8" stroke-linecap="round"/></symbol>
   <symbol id="i-export" viewBox="0 0 24 24"><path d="M13.5 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8.5Z"/><path d="M13.5 3v5.5H19"/><path d="M12 12v5m0 0 2.2-2.2M12 17l-2.2-2.2"/></symbol>
+  <symbol id="i-video" viewBox="0 0 24 24"><rect x="3" y="5" width="18" height="14" rx="2"/><path d="m10 9 5 3-5 3Z" fill="currentColor" stroke="none"/></symbol>
 </svg>
 
 <div class="app">
@@ -110,6 +111,7 @@
 
   <div class="p-right">
     <button class="icon-btn quality-btn" id="btnQuality" aria-label="音质" title="音质：标准"><svg><use href="#i-quality"/></svg><em id="qualityText">标准</em></button>
+    <button class="icon-btn" id="btnBili" aria-label="B站完整版" title="换用B站完整版（绕开试听限制）"><svg><use href="#i-video"/></svg></button>
     <button class="icon-btn" id="btnDownload" aria-label="下载音乐" title="下载音乐"><svg><use href="#i-export"/></svg></button>
     <button class="icon-btn" id="btnCache" aria-label="缓存歌曲" title="缓存到本地"><svg><use href="#i-download"/></svg></button>
     <button class="icon-btn" id="btnLyric" aria-label="歌词" title="歌词"><svg><use href="#i-lyric"/></svg></button>
@@ -179,6 +181,7 @@
     </div>
     <div class="im-extra">
       <button class="icon-btn quality-btn" id="imQuality" aria-label="音质" title="音质：标准"><svg><use href="#i-quality"/></svg><em id="imQualityText">标准</em></button>
+      <button class="icon-btn" id="imBili" aria-label="B站完整版" title="换用B站完整版（绕开试听限制）"><svg><use href="#i-video"/></svg></button>
       <button class="icon-btn" id="imFav" aria-label="收藏" title="收藏"><svg><use href="#i-heart"/></svg></button>
       <button class="icon-btn" id="imDownload" aria-label="下载音乐" title="下载音乐"><svg><use href="#i-export"/></svg></button>
       <button class="icon-btn" id="imCache" aria-label="缓存歌曲" title="缓存到本地"><svg><use href="#i-download"/></svg></button>
@@ -194,8 +197,8 @@
    本地 / HTTP 部署留空即可，缓存会直连音源。 */
 window.QINGYIN_CACHE_WORKER = 'https://cache.yuelunovo.dpdns.org/';
 </script>
-<script src="js/source.js?v=14"></script>
-<script src="js/db.js?v=14"></script>
-<script src="js/app.js?v=14"></script>
+<script src="js/source.js?v=15"></script>
+<script src="js/db.js?v=15"></script>
+<script src="js/app.js?v=15"></script>
 </body>
 </html>
