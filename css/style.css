@@ -356,6 +356,42 @@ input[type=range]::-moz-range-thumb{width:11px;height:11px;border:0;border-radiu
 .dl-confirm:active{transform:scale(.97)}
 .dl-confirm:disabled{opacity:.6;cursor:default}
 
+/* 海报预览弹窗 */
+.poster-dialog{position:fixed;inset:0;z-index:96;display:none;place-items:center;padding:20px;background:rgba(0,0,0,.72);backdrop-filter:blur(8px)}
+.poster-dialog.open{display:grid}
+.poster-card{display:flex;flex-direction:column;width:min(380px,100%);max-height:calc(100vh - 40px);background:var(--panel2);border:1px solid var(--line2);border-radius:16px;overflow:hidden;box-shadow:0 24px 60px rgba(0,0,0,.55);animation:dlIn .18s var(--ease)}
+.poster-head{display:flex;align-items:center;justify-content:space-between;padding:14px 18px;border-bottom:1px solid var(--line)}
+.poster-head strong{font-size:14px}
+.poster-stage{flex:1;min-height:0;overflow:auto;display:flex;justify-content:center;padding:14px;background:repeating-conic-gradient(#0e1115 0% 25%,#15191f 0% 50%) 50%/18px 18px}
+.poster-stage canvas{width:auto;max-width:100%;height:auto;max-height:56vh;border-radius:8px;box-shadow:0 10px 30px rgba(0,0,0,.5)}
+.poster-actions{display:flex;gap:10px;padding:12px 18px;border-top:1px solid var(--line)}
+.poster-actions>*{flex:1;padding:10px;border-radius:9px;font-size:13px;font-weight:600;cursor:pointer}
+.poster-actions .dl-cancel{background:transparent;border:1px solid var(--line2);color:var(--muted)}
+.poster-actions .dl-confirm{background:var(--accent);border:1px solid var(--accent);color:#06120c}
+
+/* 音乐画像：本地数据统计卡 + 口味标签 */
+.dna-card{border:1px solid var(--line);border-radius:18px;padding:22px 24px;background:radial-gradient(120% 140% at 100% 0%,rgba(87,199,163,.14),transparent 60%),linear-gradient(120deg,#171d24,#101418)}
+.dna-top{display:flex;align-items:center;gap:14px;flex-wrap:wrap}
+.dna-badge{width:58px;height:58px;flex:0 0 58px;border-radius:16px;display:grid;place-items:center;background:var(--accent);color:#07130f}
+.dna-badge svg{width:30px;height:30px;stroke-width:1.6}
+.dna-title strong{display:block;font-size:17px;letter-spacing:-.3px}
+.dna-title span{font-size:12px;color:var(--muted)}
+.dna-tags{display:flex;flex-wrap:wrap;gap:7px;margin:16px 0 4px}
+.dna-tag{padding:5px 11px;border-radius:99px;background:var(--accent-soft);color:var(--accent);font-size:11px;border:1px solid rgba(87,199,163,.22)}
+.dna-tag.alt{background:rgba(224,164,88,.12);color:var(--warn);border-color:rgba(224,164,88,.22)}
+.dna-stats{display:grid;grid-template-columns:repeat(auto-fit,minmax(90px,1fr));gap:12px;margin-top:16px}
+.dna-stat{padding:12px 14px;border-radius:12px;background:rgba(255,255,255,.035);border:1px solid var(--line)}
+.dna-stat b{display:block;font-size:20px;font-weight:650;font-variant-numeric:tabular-nums;letter-spacing:-.5px}
+.dna-stat span{font-size:11px;color:var(--muted)}
+.dna-actions{display:flex;gap:10px;margin-top:18px;flex-wrap:wrap}
+.dna-empty{font-size:12px;color:var(--faint);margin:10px 0 0}
+.keys-table{width:100%;border-collapse:collapse;font-size:12px}
+.keys-table td{padding:8px 10px;border-bottom:1px solid var(--line);color:var(--muted)}
+.keys-table tr:last-child td{border-bottom:0}
+.keys-table kbd{display:inline-block;min-width:22px;text-align:center;padding:2px 7px;margin-right:4px;border-radius:6px;background:var(--panel3);border:1px solid var(--line2);border-bottom-width:2px;color:var(--text);font-family:inherit;font-size:11px}
+.about-grid{display:grid;grid-template-columns:1fr 1fr;gap:18px}
+@media (max-width:720px){.about-grid{grid-template-columns:1fr}}
+
 /* Toast */
 .toast{
   position:fixed;left:50%;bottom:calc(var(--player) + 22px);z-index:90;transform:translate(-50%,12px);
