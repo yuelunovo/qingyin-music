@@ -287,7 +287,10 @@
       $('#searchSpinner').hidden = true;
       S.searching = false;
       S.fromCache = false;
-      S.results = remote;
+      // VIP（fee=1）免费接口拿不到直链，排到后面，避免用户一点就失败
+      S.results = remote.slice().sort(function (a, b) {
+        return (a.fee === 1 ? 1 : 0) - (b.fee === 1 ? 1 : 0);
+      });
       renderSearch();
       CacheDB.putSearch(q, remote);
       if (!remote.length) toast('没有找到相关歌曲');
@@ -562,11 +565,7 @@
     }).catch(function (e) {
       updatePlayerMeta();
       if (!silent) {
-        if (location.protocol === 'https:' && /fetch|network/i.test(String(e.message || ''))) {
-          toast('HTTPS 限制了音频缓存，在线播放不受影响');
-        } else {
-          toast('缓存失败：' + (e.message || '音源不可用'));
-        }
+        toast('缓存失败：' + (e.message || '音源不可用'));
       }
     });
   }

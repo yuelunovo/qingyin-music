@@ -9,9 +9,16 @@
   var QQ_SEARCH = 'https://c.y.qq.com/soso/fcgi-bin/client_search_cp';
   var KG_SEARCH = 'https://songsearch.kugou.com/song_search_v2';
   var TIMEOUT = 12000;
-  // HTTPS 部署时，在 index.html 里设置 window.QINGYIN_CACHE_WORKER = 'cache.你的域名.com'
-  // 即可让缓存走 Cloudflare Worker 代理，绕过浏览器混合内容限制。
-  // 留空时：HTTP/localhost 缓存完整可用；HTTPS 在线播放正常但无法本地缓存。
+  // index.html 里设置 window.QINGYIN_CACHE_WORKER = 你的 Worker 域名。
+  // 配置了就用 Worker 做音源网关（搜索 + 直链解析 + 缓存代理），未配置则回退 JSONP / Meting。
+
+  function workerBase() {
+    var w = global.QINGYIN_CACHE_WORKER;
+    if (!w) return '';
+    w = String(w).trim().replace(/\/+$/, '');
+    if (!/^https?:\/\//i.test(w)) w = 'https://' + w;
+    return w;
+  }
 
   function unwrap(raw) {
     if (!raw) return null;
@@ -88,14 +95,50 @@
   }
 
   function fetchText(url, timeout) {
-    return fetch(url, { mode: 'cors', cache: 'force-cache' }).then(function (r) {
-      if (!r.ok) throw new Error('HTTP ' + r.status);
-      return r.text();
+    var ms = timeout || TIMEOUT;
+    return new Promise(function (resolve, reject) {
+      var done = false;
+      var timer = setTimeout(function () { if (!done) { done = true; reject(new Error('网络超时')); } }, ms);
+      fetch(url, { mode: 'cors', cache: 'force-cache' }).then(function (r) {
+        if (!r.ok) throw new Error('HTTP ' + r.status);
+        return r.text();
+      }).then(function (t) {
+        if (!done) { done = true; clearTimeout(timer); resolve(t); }
+      }).catch(function (e) {
+        if (!done) { done = true; clearTimeout(timer); reject(e); }
+      });
     });
   }
 
+  /* 给任意 Promise 加超时，避免请求挂起导致 UI 一直转圈 */
+  function withTimeout(promise, ms, message) {
+    return new Promise(function (resolve, reject) {
+      var done = false;
+      var timer = setTimeout(function () { if (!done) { done = true; reject(new Error(message || '请求超时')); } }, ms);
+      promise.then(function (v) { if (!done) { done = true; clearTimeout(timer); resolve(v); } },
+                  function (e) { if (!done) { done = true; clearTimeout(timer); reject(e); } });
+    });
+  }
+
+  /* 回退搜索：QQ 音乐 JSONP，失败再退酷狗 */
+  function searchFallback(q, page, limit) {
+    return withTimeout(qqJSONP('p=' + page + '&n=' + limit + '&w=' + q), TIMEOUT)
+      .then(function (data) {
+        var list = (((data || {}).data || {}).song || {}).list || [];
+        return list.map(normalizeQQ).filter(function (t) { return t && t.n; });
+      })
+      .catch(function () {
+        var cb = 'kg_cb_' + Date.now();
+        return withTimeout(jsonp(KG_SEARCH + '?keyword=' + q + '&page=' + page + '&pagesize=' + limit + '&callback=' + cb, cb), TIMEOUT)
+          .then(function (data) {
+            var list = (((data || {}).data || {}).lists) || [];
+            return list.map(normalizeKG).filter(function (t) { return t && t.n; });
+          });
+      });
+  }
+
   var Source = {
-    /* 关键词搜索，主源 QQ 音乐，失败回退酷狗。page 从 1 开始。 */
+    /* 关键词搜索，主源 Worker 网关，失败回退 QQ/酷狗 JSONP。page 从 1 开始。 */
     search: function (keyword, page, limit) {
       page = page || 1;
       limit = limit || 30;
@@ -103,26 +146,37 @@
       if (!kw) return Promise.resolve([]);
       var q = encodeURIComponent(kw);
 
-      return qqJSONP('p=' + page + '&n=' + limit + '&w=' + q)
-        .then(function (data) {
-          var list = (((data || {}).data || {}).song || {}).list || [];
-          return list.map(normalizeQQ).filter(function (t) { return t && t.n; });
-        })
-        .catch(function () {
-          var cb = 'kg_cb_' + Date.now();
-          return jsonp(KG_SEARCH + '?keyword=' + q + '&page=' + page + '&pagesize=' + limit + '&callback=' + cb, cb)
-            .then(function (data) {
-              var list = (((data || {}).data || {}).lists) || [];
-              return list.map(normalizeKG).filter(function (t) { return t && t.n; });
-            });
-        });
+      // 优先走 Worker 音源网关（服务端请求网易云，曲库更全）
+      if (workerBase()) {
+        return withTimeout(fetchText(workerBase() + '/?a=search&q=' + q), TIMEOUT)
+          .then(function (text) {
+            var d = unwrap(text);
+            if (!d || !d.tracks) throw new Error('bad response');
+            return d.tracks.filter(function (t) { return t && t.n; });
+          })
+          .catch(function () { return searchFallback(q, page, limit); });
+      }
+      return searchFallback(q, page, limit);
     },
 
-    /* 通过开源 Meting 获取播放地址、封面、歌词地址 */
+    /* 解析播放地址。Worker 配置时由它调官方接口拿直链；否则用 Meting。 */
     meta: function (track) {
-      var base = METING[0];
       var server = track.s === 'kugou' ? 'kugou' : (track.s === 'netease' ? 'netease' : 'tencent');
-      var url = base + '?server=' + server + '&type=song&id=' + encodeURIComponent(track.id);
+      var wb = workerBase();
+      var pic = track.pic ? String(track.pic).replace(/^http:\/\//, 'https://') : '';
+
+      // 网易云曲目 + Worker：直接解析数字 ID
+      if (wb && server === 'netease') {
+        return withTimeout(fetchText(wb + '/?a=url&id=' + encodeURIComponent(track.id)), TIMEOUT)
+          .then(function (text) {
+            var d = unwrap(text);
+            if (!d || !d.url) throw new Error(d && d.error || '该歌曲无可用直链（可能需 VIP）');
+            return { url: d.url, pic: pic, lrc: track.lrc || '' };
+          });
+      }
+
+      // 回退：Meting type=song（QQ 音乐 mid）
+      var url = METING[0] + '?server=' + server + '&type=song&id=' + encodeURIComponent(track.id);
       return fetchText(url).then(function (text) {
         var data = unwrap(text);
         if (!data || data.error) throw new Error(data && data.error || '无可用音源');
@@ -130,7 +184,7 @@
         if (!item || !item.url) throw new Error('该歌曲暂无可用音源');
         return {
           url: String(item.url).replace(/^http:\/\//, 'https://'),
-          pic: item.pic ? String(item.pic).replace(/^http:\/\//, 'https://') : '',
+          pic: item.pic ? String(item.pic).replace(/^http:\/\//, 'https://') : pic,
           lrc: item.lrc ? String(item.lrc).replace(/^http:\/\//, 'https://') : ''
         };
       });
