@@ -153,7 +153,9 @@
     download: function (url, onProgress) {
       // HTTPS 站点走 Worker 代理；HTTP / localhost 直连
       if (global.QINGYIN_CACHE_WORKER && /^https:$/.test(location.protocol)) {
-        url = 'https://' + global.QINGYIN_CACHE_WORKER + '/?url=' + encodeURIComponent(url);
+        var worker = String(global.QINGYIN_CACHE_WORKER).trim().replace(/\/+$/, '');
+        if (!/^https?:\/\//i.test(worker)) worker = 'https://' + worker;
+        url = worker + '/?url=' + encodeURIComponent(url);
       } else if (global.QINGYIN_CACHE_PROXY) {
         url = global.QINGYIN_CACHE_PROXY(url);
       }
