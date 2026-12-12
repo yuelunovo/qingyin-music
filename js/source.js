@@ -218,10 +218,10 @@
       return metingMeta(track, server, pic);
     },
 
-    /* 歌词文本：no-store 避免缓存住空响应；Type=001 直取，无需音源解析 */
+    /* 歌词文本：no-store 避免缓存住空响应；直取 Meting，不经过 Worker 网关 */
     lyric: function (url) {
       if (!url) return Promise.resolve('');
-      return fetch(url, { mode: 'cors', cache: 'no-store' })
+      return withTimeout(fetch(url, { mode: 'cors', cache: 'no-store' }), 10000, '歌词请求超时')
         .then(function (r) { if (!r.ok) throw new Error('HTTP ' + r.status); return r.text(); })
         .catch(function () { return ''; });
     },

@@ -544,7 +544,9 @@
       if (row && row.text) { applyLyric(row.text); return true; }
       return false;
     }).then(function (hit) {
-      if (hit || !S.online) return;
+      // 歌词请求不因"离线模式"跳过：Worker 网关在国内直连可能被重置导致误判离线，
+      // 但歌词走的是独立接口，依然可取。真断网时 fetch 会快速失败并显示"暂无歌词"。
+      if (hit) return;
       // 歌词地址由 id/server 直接构造，不依赖音源直链解析（音源波动曾导致歌词连带失败）
       var lrcUrl = track.lrc || Source.lyricUrl(track);
       if (lrcUrl) {
@@ -738,8 +740,8 @@
   }
 
   /* 极弱网探测：navigator.onLine=true 不代表真能联网。
-     尝试请求一个轻量资源，失败/超时则切到离线模式，直接用本地缓存。
-     只在启动时探测一次，避免影响播放流畅度。 */
+     探测同源轻量资源即可——Worker 网关在国内直连可能被重置，
+     不能拿它判断整机是否联网，否则会误切离线并连带屏蔽歌词/搜索。 */
   function probeNetwork() {
     if (navigator.onLine === false) { S.online = false; updateNet(); return; }
     var done = false;
@@ -753,9 +755,7 @@
       }
     };
     var timer = setTimeout(function () { finish(false); }, 6000);
-    var wb = window.QINGYIN_CACHE_WORKER ? String(window.QINGYIN_CACHE_WORKER).trim().replace(/\/+$/, '') : '';
-    var target = wb ? (wb + '/?a=ping') : 'data/library.json';
-    fetch(target, { mode: 'cors', cache: 'no-store' }).then(function (r) {
+    fetch('manifest.webmanifest?probe=' + Date.now(), { cache: 'no-store' }).then(function (r) {
       finish(r.ok || r.type === 'opaque');
     }).catch(function () { finish(false); });
     setTimeout(function () { clearTimeout(timer); }, 6100);
