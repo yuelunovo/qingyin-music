@@ -24,11 +24,13 @@ svg{width:20px;height:20px;fill:none;stroke:currentColor;stroke-width:1.8;stroke
 ::-webkit-scrollbar-thumb{background:rgba(255,255,255,.12);border-radius:8px}
 ::-webkit-scrollbar-track{background:transparent}
 
-.app{display:grid;grid-template-columns:var(--sidebar) 1fr;height:100dvh;padding-bottom:var(--player)}
+/* WebView 兼容：dvh 在部分安卓内核不支持，用 100vh 兜底；
+   .view 需要明确高度约束才能触发 overflow 滚动，touch-action 允许手指滑动 */
+.app{display:grid;grid-template-columns:var(--sidebar) 1fr;height:100vh;height:100dvh;padding-bottom:var(--player)}
 
 /* ---------- 侧栏 ---------- */
 .sidebar{
-  display:flex;flex-direction:column;min-height:0;padding:22px 14px 16px;
+  display:flex;flex-direction:column;min-height:0;height:100%;padding:22px 14px 16px;
   background:linear-gradient(180deg,#11151a 0%,var(--bg) 100%);border-right:1px solid var(--line);
 }
 .brand{display:flex;align-items:center;gap:10px;padding:0 10px 26px}
@@ -47,7 +49,7 @@ svg{width:20px;height:20px;fill:none;stroke:currentColor;stroke-width:1.8;stroke
 .nav-item:hover{color:var(--text);background:rgba(255,255,255,.045)}
 .nav-item.active{color:var(--accent);background:var(--accent-soft)}
 .nav-item.active em{color:var(--accent)}
-.side-foot{margin-top:auto;padding:14px 10px 0;border-top:1px solid var(--line)}
+.side-foot{margin-top:auto;padding:14px 10px 0;border-top:1px solid var(--line);position:sticky;bottom:0;background:var(--bg);z-index:2}
 .net-chip{display:inline-flex;align-items:center;gap:7px;padding:5px 10px;border-radius:99px;background:var(--panel2);font-size:11px;color:var(--muted)}
 .net-dot{width:6px;height:6px;border-radius:50%;background:var(--accent)}
 .net-chip.off .net-dot{background:var(--danger)}
@@ -80,7 +82,7 @@ svg{width:20px;height:20px;fill:none;stroke:currentColor;stroke-width:1.8;stroke
 .mnav{white-space:nowrap;padding:6px 11px;border-radius:99px;color:var(--muted);font-size:12px}
 .mnav.active{background:var(--accent-soft);color:var(--accent)}
 
-.view{flex:1;min-height:0;overflow-y:auto;overflow-x:hidden;padding:26px 26px 40px;scroll-behavior:smooth}
+.view{flex:1;min-height:0;height:0;overflow-y:auto;overflow-x:hidden;padding:26px 26px 40px;scroll-behavior:smooth;-webkit-overflow-scrolling:touch;touch-action:pan-y;overscroll-behavior:contain}
 .section{margin-bottom:34px}
 .section-head{display:flex;align-items:baseline;justify-content:space-between;gap:12px;margin:0 0 15px}
 .section-head h2{margin:0;font-size:19px;font-weight:650;letter-spacing:-.3px}

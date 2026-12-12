@@ -8,32 +8,43 @@ function safe(u) {
   return String(u || '').replace(/^http:\/\//, 'https://').replace(/\+/g, '%2B');
 }
 
-/* 音质档位：standard=128k, high=320k, lossless=999k(无损，需会员则自动降级) */
-function bitrateChain(br) {
-  if (br === 'standard') return [128000, 128000];
-  if (br === 'lossless') return [999000, 320000, 128000];
-  return [320000, 128000]; // high 及默认
+/* 音质档位 → 网易云 level（v1 端点原生支持，比老 br 端点更少触发风控） */
+/* 降级链：无损→极高→高→标准；高→极高→标准；标准→标准→高 */
+function levelChain(br) {
+  if (br === 'standard') return ['standard', 'exhigh'];
+  if (br === 'lossless') return ['lossless', 'exhigh', 'higher', 'standard'];
+  return ['exhigh', 'higher', 'standard']; // high 及默认
 }
+var LEVEL_BR = { standard: 128000, higher: 320000, exhigh: 320000, lossless: 999000 };
 
 async function neteaseUrl(id, br) {
-  // 按所选音质优先请求，失败逐级降级到更低码率，保证能播。
-  // 网易云偶发返回混淆串/超时，整条链做两次尝试提高命中率。
-  var bits = bitrateChain(br);
+  // 使用 v1 端点（/api/song/enhance/player/url/v1），歌词/封面同源接口同域可达，
+  // 老端点 /player/url 在部分 EdgeOne 出口 IP 被风控，v1 更稳。
+  // 按所选音质优先，失败逐级降级，保证能播。
+  var levels = levelChain(br);
   for (var attempt = 0; attempt < 2; attempt++) {
-    for (var i = 0; i < bits.length; i++) {
+    for (var i = 0; i < levels.length; i++) {
       try {
-        var u = 'https://music.163.com/api/song/enhance/player/url?ids=%5B' +
-          encodeURIComponent(id) + '%5D&br=' + bits[i];
+        var u = 'https://music.163.com/api/song/enhance/player/url/v1?ids=%5B' +
+          encodeURIComponent(id) + '%5D&level=' + levels[i] + '&encodeType=mp3';
         var r = await fetch(u, { headers: { 'User-Agent': UA, 'Referer': 'https://music.163.com/' } });
         var d = await r.json();
         var item = d && d.data && d.data[0];
         if (item && item.url) {
-          // 告知客户端实际拿到的码率，便于显示"无损不可用已降级"
-          return { url: safe(item.url), br: item.br || bits[i] };
+          return { url: safe(item.url), br: item.br || LEVEL_BR[levels[i]] || 0 };
         }
       } catch (e) { /* 换下一档/下一次重试 */ }
     }
   }
+  // 最后兜底：老端点（部分环境 v1 不可用）
+  try {
+    var old = 'https://music.163.com/api/song/enhance/player/url?ids=%5B' +
+      encodeURIComponent(id) + '%5D&br=320000';
+    var rr = await fetch(old, { headers: { 'User-Agent': UA, 'Referer': 'https://music.163.com/' } });
+    var dd = await rr.json();
+    var it = dd && dd.data && dd.data[0];
+    if (it && it.url) return { url: safe(it.url), br: it.br || 320000 };
+  } catch (e) {}
   return null;
 }
 
