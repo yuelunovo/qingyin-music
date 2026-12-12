@@ -41,16 +41,16 @@ self.addEventListener('fetch', function (e) {
       }));
       return;
     }
-    // 静态资源：缓存优先
+    // 静态资源：缓存优先 + 后台更新，避免发版后用户长期卡在旧 JS
     e.respondWith(caches.match(req).then(function (hit) {
-      if (hit) return hit;
-      return fetch(req).then(function (r) {
+      var net = fetch(req).then(function (r) {
         if (r.ok) {
           var copy = r.clone();
           caches.open(CACHE).then(function (c) { c.put(req, copy); });
         }
         return r;
-      });
+      }).catch(function () { return hit; });
+      return hit || net;
     }));
     return;
   }
