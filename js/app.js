@@ -1167,10 +1167,14 @@
   function loadImage(src) {
     return new Promise(function (resolve) {
       if (!src) return resolve(null);
+      var done = false;
+      function finish(img) { if (done) return; done = true; clearTimeout(timer); resolve(img); }
+      // 封面慢/卡时不让海报一直空白：2.5 秒超时走纯色渐变降级
+      var timer = setTimeout(function () { finish(null); }, 2500);
       var img = new Image();
       img.crossOrigin = 'anonymous';
-      img.onload = function () { resolve(img); };
-      img.onerror = function () { resolve(null); };
+      img.onload = function () { finish(img); };
+      img.onerror = function () { finish(null); };
       img.src = src;
     });
   }
