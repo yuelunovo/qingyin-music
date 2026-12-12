@@ -1,0 +1,7 @@
+# 浏览器测试临时数据
+screenshots/
+*.pem
+chrome-profile*/
+# 系统文件
+.DS_Store
+Thumbs.db

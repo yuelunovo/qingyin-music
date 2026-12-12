@@ -1,0 +1,75 @@
+/* IndexedDB：音频 / 封面 / 歌词 / 搜索结果本地缓存。无第三方依赖。 */
+(function (global) {
+  'use strict';
+  var DB_NAME = 'qingyin-cache-v1';
+  var VERSION = 1;
+  var STORES = ['tracks', 'covers', 'lyrics', 'search'];
+  var db = null;
+
+  function open() {
+    if (db) return Promise.resolve(db);
+    return new Promise(function (resolve, reject) {
+      if (!global.indexedDB) return reject(new Error('浏览器不支持 IndexedDB'));
+      var req = indexedDB.open(DB_NAME, VERSION);
+      req.onupgradeneeded = function () {
+        var d = req.result;
+        STORES.forEach(function (name) {
+          if (!d.objectStoreNames.contains(name)) d.createObjectStore(name, { keyPath: name === 'search' ? 'q' : 'id' });
+        });
+      };
+      req.onsuccess = function () { db = req.result; resolve(db); };
+      req.onerror = function () { reject(req.error); };
+    });
+  }
+
+  function tx(store, mode, fn) {
+    return open().then(function (d) {
+      return new Promise(function (resolve, reject) {
+        var t = d.transaction(store, mode);
+        var req = fn(t.objectStore(store));
+        req.onsuccess = function () { resolve(req.result); };
+        req.onerror = function () { reject(req.error); };
+        t.onabort = function () { reject(t.error); };
+      });
+    });
+  }
+
+  var DB = {
+    get: function (store, key) { return tx(store, 'readonly', function (s) { return s.get(key); }); },
+    put: function (store, value) { return tx(store, 'readwrite', function (s) { return s.put(value); }); },
+    del: function (store, key) { return tx(store, 'readwrite', function (s) { return s.delete(key); }); },
+    all: function (store) { return tx(store, 'readonly', function (s) { return s.getAll(); }); },
+    count: function (store) { return tx(store, 'readonly', function (s) { return s.count(); }); },
+    clear: function (store) { return tx(store, 'readwrite', function (s) { return s.clear(); }); },
+
+    /* 保留最近 300MB 音频，超出按时间淘汰 */
+    trim: function (limitBytes) {
+      limitBytes = limitBytes || 300 * 1024 * 1024;
+      return DB.all('tracks').then(function (rows) {
+        var total = rows.reduce(function (s, r) { return s + ((r.blob && r.blob.size) || 0); }, 0);
+        if (total <= limitBytes) return 0;
+        rows.sort(function (a, b) { return (a.at || 0) - (b.at || 0); });
+        var removed = 0;
+        return rows.reduce(function (chain, r) {
+          if (total <= limitBytes) return chain;
+          total -= (r.blob && r.blob.size) || 0;
+          removed++;
+          return chain.then(function () { return DB.del('tracks', r.id); });
+        }, Promise.resolve()).then(function () { return removed; });
+      });
+    },
+
+    /* 搜索结果缓存 24 小时 */
+    getSearch: function (q) {
+      return DB.get('search', q).then(function (row) {
+        if (!row || Date.now() - row.at > 86400000) return null;
+        return row.tracks;
+      }).catch(function () { return null; });
+    },
+    putSearch: function (q, tracks) {
+      return DB.put('search', { q: q, tracks: tracks, at: Date.now() }).catch(function () {});
+    }
+  };
+
+  global.CacheDB = DB;
+})(window);

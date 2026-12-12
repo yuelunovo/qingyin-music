@@ -1,0 +1,182 @@
+/* 音源层：QQ 音乐 JSONP 搜索 + 开源 Meting 解析直链/封面/歌词
+   全站唯一的网络依赖；所有函数失败时均抛出可捕获错误，由 UI 层降级。 */
+(function (global) {
+  'use strict';
+
+  var METING = [
+    'https://api.injahow.cn/meting/'
+  ];
+  var QQ_SEARCH = 'https://c.y.qq.com/soso/fcgi-bin/client_search_cp';
+  var KG_SEARCH = 'https://songsearch.kugou.com/song_search_v2';
+  var TIMEOUT = 12000;
+  // HTTPS 部署时，在 index.html 里设置 window.QINGYIN_CACHE_WORKER = 'cache.你的域名.com'
+  // 即可让缓存走 Cloudflare Worker 代理，绕过浏览器混合内容限制。
+  // 留空时：HTTP/localhost 缓存完整可用；HTTPS 在线播放正常但无法本地缓存。
+
+  function unwrap(raw) {
+    if (!raw) return null;
+    if (raw.charAt(0) === '{' || raw.charAt(0) === '[') return JSON.parse(raw);
+    var a = raw.indexOf('('), b = raw.lastIndexOf(')');
+    if (a > -1 && b > a) return JSON.parse(raw.slice(a + 1, b));
+    return JSON.parse(raw);
+  }
+
+  function jsonp(url, cbName, timeout) {
+    return new Promise(function (resolve, reject) {
+      var prev = global[cbName];
+      var script = document.createElement('script');
+      var done = false;
+      var timer = setTimeout(function () { finish(); reject(new Error('网络超时')); }, timeout || TIMEOUT);
+      function finish() {
+        if (done) return;
+        done = true;
+        clearTimeout(timer);
+        script.remove();
+        try { global[cbName] = prev; } catch (e) { delete global[cbName]; }
+      }
+      global[cbName] = function (data) { finish(); resolve(data); };
+      script.onerror = function () { finish(); reject(new Error('网络请求失败')); };
+      script.src = url;
+      script.async = true;
+      document.head.appendChild(script);
+    });
+  }
+
+  // QQ 音乐回调名固定为 callback，必须串行，避免并发覆盖
+  var qqQueue = Promise.resolve();
+  function qqJSONP(params) {
+    var url = QQ_SEARCH + '?' + params;
+    var task = qqQueue.then(function () { return jsonp(url, 'callback'); });
+    qqQueue = task.catch(function () {});
+    return task;
+  }
+
+  function strip(s) {
+    return String(s == null ? '' : s).replace(/<[^>]*>/g, '').trim();
+  }
+
+  function normalizeQQ(d) {
+    var mid = d.songmid || '';
+    if (!mid) return null;
+    var singers = d.singer;
+    var artist = Array.isArray(singers)
+      ? singers.map(function (x) { return strip(x.name); }).filter(Boolean).join(' / ')
+      : strip(singers);
+    return {
+      id: mid,
+      n: strip(d.songname || d.title),
+      a: artist,
+      al: strip(d.albumname),
+      d: Math.round(Number(d.interval) || 0),
+      s: 'tencent',
+      t: []
+    };
+  }
+
+  function normalizeKG(d) {
+    var hash = d.FileHash || d.Hash || '';
+    if (!hash) return null;
+    return {
+      id: hash,
+      n: strip(d.SongName || d.songname),
+      a: strip(d.SingerName || d.singername),
+      al: strip(d.AlbumName || d.albumname),
+      d: Math.round((Number(d.Duration || d.duration) || 0) / 1000),
+      s: 'kugou',
+      t: []
+    };
+  }
+
+  function fetchText(url, timeout) {
+    return fetch(url, { mode: 'cors', cache: 'force-cache' }).then(function (r) {
+      if (!r.ok) throw new Error('HTTP ' + r.status);
+      return r.text();
+    });
+  }
+
+  var Source = {
+    /* 关键词搜索，主源 QQ 音乐，失败回退酷狗。page 从 1 开始。 */
+    search: function (keyword, page, limit) {
+      page = page || 1;
+      limit = limit || 30;
+      var kw = String(keyword || '').trim();
+      if (!kw) return Promise.resolve([]);
+      var q = encodeURIComponent(kw);
+
+      return qqJSONP('p=' + page + '&n=' + limit + '&w=' + q)
+        .then(function (data) {
+          var list = (((data || {}).data || {}).song || {}).list || [];
+          return list.map(normalizeQQ).filter(function (t) { return t && t.n; });
+        })
+        .catch(function () {
+          var cb = 'kg_cb_' + Date.now();
+          return jsonp(KG_SEARCH + '?keyword=' + q + '&page=' + page + '&pagesize=' + limit + '&callback=' + cb, cb)
+            .then(function (data) {
+              var list = (((data || {}).data || {}).lists) || [];
+              return list.map(normalizeKG).filter(function (t) { return t && t.n; });
+            });
+        });
+    },
+
+    /* 通过开源 Meting 获取播放地址、封面、歌词地址 */
+    meta: function (track) {
+      var base = METING[0];
+      var server = track.s === 'kugou' ? 'kugou' : (track.s === 'netease' ? 'netease' : 'tencent');
+      var url = base + '?server=' + server + '&type=song&id=' + encodeURIComponent(track.id);
+      return fetchText(url).then(function (text) {
+        var data = unwrap(text);
+        if (!data || data.error) throw new Error(data && data.error || '无可用音源');
+        var item = Array.isArray(data) ? data[0] : data;
+        if (!item || !item.url) throw new Error('该歌曲暂无可用音源');
+        return {
+          url: String(item.url).replace(/^http:\/\//, 'https://'),
+          pic: item.pic ? String(item.pic).replace(/^http:\/\//, 'https://') : '',
+          lrc: item.lrc ? String(item.lrc).replace(/^http:\/\//, 'https://') : ''
+        };
+      });
+    },
+
+    /* 歌词文本 */
+    lyric: function (url) {
+      if (!url) return Promise.resolve('');
+      return fetchText(url).catch(function () { return ''; });
+    },
+
+    /* 探测音频是否可用（HEAD/Range），弱网下给 UI 明确反馈 */
+    probe: function (url) {
+      return fetch(url, { method: 'GET', headers: { Range: 'bytes=0-0' }, cache: 'no-store' })
+        .then(function (r) { return r.ok || r.status === 206; })
+        .catch(function () { return false; });
+    },
+
+    /* 下载完整音频 Blob，供离线缓存使用 */
+    download: function (url, onProgress) {
+      // HTTPS 站点走 Worker 代理；HTTP / localhost 直连
+      if (global.QINGYIN_CACHE_WORKER && /^https:$/.test(location.protocol)) {
+        url = 'https://' + global.QINGYIN_CACHE_WORKER + '/?url=' + encodeURIComponent(url);
+      } else if (global.QINGYIN_CACHE_PROXY) {
+        url = global.QINGYIN_CACHE_PROXY(url);
+      }
+      return fetch(url, { mode: 'cors', cache: 'no-store' }).then(function (r) {
+        if (!r.ok && r.status !== 206) throw new Error('下载失败 ' + r.status);
+        var total = Number(r.headers.get('Content-Length')) || 0;
+        if (!r.body || !onProgress) return r.blob();
+        var reader = r.body.getReader();
+        var chunks = [];
+        var got = 0;
+        function pump() {
+          return reader.read().then(function (res) {
+            if (res.done) return new Blob(chunks, { type: r.headers.get('Content-Type') || 'audio/mpeg' });
+            chunks.push(res.value);
+            got += res.value.length;
+            if (total) onProgress(Math.min(99, Math.round(got / total * 100)));
+            return pump();
+          });
+        }
+        return pump();
+      });
+    }
+  };
+
+  global.Source = Source;
+})(window);

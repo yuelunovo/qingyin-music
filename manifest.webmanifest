@@ -1,0 +1,14 @@
+{
+  "name": "轻音 · 免费音乐",
+  "short_name": "轻音",
+  "description": "免费、免登录、高音质。极轻量音乐播放器，弱网与离线依然流畅。",
+  "start_url": "./index.html",
+  "scope": "./",
+  "display": "standalone",
+  "background_color": "#0b0e11",
+  "theme_color": "#0b0e11",
+  "lang": "zh-CN",
+  "icons": [
+    { "src": "./icon.svg", "sizes": "any", "type": "image/svg+xml", "purpose": "any maskable" }
+  ]
+}
