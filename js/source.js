@@ -291,20 +291,45 @@
       });
     },
 
-    /* B站完整版音源：用歌名+歌手搜B站视频，取播放量最高的版本，解析成同源代理音频流。
-       用于绕开网易云对热门歌的 30/45 秒试听限制。仅在常规音源失败或用户主动选择时调用，
-       不参与常规加载路径，不拖慢正常播放。返回同源 /api/bili 代理地址（带 Referer 才能播）。 */
+    /* B站完整版音源：用歌名+歌手搜B站视频，按相关度（歌名/歌手/时长匹配，
+       排除翻唱现场歌单）选最贴近原曲的版本。用于绕开网易云 30/45 秒试听限制。
+       仅在常规音源失败或用户主动选择时调用，不参与常规加载路径。
+       返回同源 /api/bili 代理地址（带 Referer 才能播）。 */
+    biliNorm: function (s) {
+      return String(s == null ? '' : s).replace(/&[a-z]+;/gi, ' ').toLowerCase()
+        .replace(/[\s\u3000]/g, '').replace(/[^\u4e00-\u9fa5a-z0-9]/g, '');
+    },
+    biliPick: function (list, title) {
+      if (!list || !list.length) return null;
+      if (!title) return list[0];
+      var raw = String(title).trim();
+      var bases = [this.biliNorm(raw)];
+      var main = raw.replace(/[（(【\[].*?[）)】\]]/g, '').trim();
+      if (main) bases.push(this.biliNorm(main));
+      bases = bases.filter(Boolean).filter(function (v, i, a) { return a.indexOf(v) === i; });
+      // 服务端已按相关度排序，取第一个标题含歌名的即可；都不含则用服务端首选兜底
+      for (var i = 0; i < list.length; i++) {
+        var tn = this.biliNorm(list[i].n);
+        if (bases.some(function (b) { return tn.indexOf(b) >= 0; })) return list[i];
+      }
+      return list[0];
+    },
     biliMeta: function (track) {
       var q = String((track && track.n) || '').trim();
       if (!q) return Promise.reject(new Error('缺少歌名'));
-      if (track && track.a) q += ' ' + String(track.a).split(/\s*\/\s*/)[0];
+      var artist = String((track && track.a) || '').split(/\s*\/\s*/)[0].trim();
+      if (artist) q += ' ' + artist;
+      var param = '/api/bili?a=search&q=' + encodeURIComponent(q) +
+        '&title=' + encodeURIComponent(track.n || '') +
+        '&artist=' + encodeURIComponent(artist) +
+        '&dur=' + encodeURIComponent(String(track.d || 0)) + '&p=1';
       return withTimeout(
-        fetch('/api/bili?a=search&q=' + encodeURIComponent(q) + '&p=1', { cache: 'no-store' })
+        fetch(param, { cache: 'no-store' })
           .then(function (r) { return r.json(); }), TIMEOUT
       ).then(function (d) {
         var list = (d && d.tracks) || [];
         if (!list.length) throw new Error('B站无相关完整版');
-        var pick = list[0];
+        var pick = Source.biliPick(list, track.n);
         return withTimeout(
           fetch('/api/bili?a=url&bvid=' + encodeURIComponent(pick.id), { cache: 'no-store' })
             .then(function (r) { return r.json(); }), TIMEOUT

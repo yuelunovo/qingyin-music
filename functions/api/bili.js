@@ -25,10 +25,63 @@ function strip(s) {
   return String(s == null ? '' : s).replace(/<[^>]*>/g, '').trim();
 }
 
-/* 搜索 B站视频。q 支持 "歌名 歌手"，返回统一曲目数组。
-   s='bilibili'，id 用 bvid，extra 带 cid/pic 以便后续解析。 */
-async function search(q, page) {
+/* 归一化标题用于宽松匹配：小写、去空白与所有标点，只留中文/字母/数字。
+   这样「𝐇𝐢-𝐑𝐞𝐬无损音质】《海屿你》- 马也_Crabbit」也能命中「海屿你」。 */
+function normTitle(s) {
+  return String(s == null ? '' : s)
+    .replace(/&[a-z]+;/gi, ' ')
+    .toLowerCase()
+    .replace(/[\s\u3000]/g, '')
+    .replace(/[^\u4e00-\u9fa5a-z0-9]/g, '');
+}
+/* 目标歌名的几种等价主干：原名、去括号副标题、破折号前主歌名。
+   例如「海屿你（破碎版）」也能用「海屿你」匹配。 */
+function titleBases(title) {
+  var raw = String(title || '').trim();
+  var arr = [normTitle(raw)];
+  var main = raw.replace(/[（(【\[].*?[）)】\]]/g, '').trim();
+  if (main) arr.push(normTitle(main));
+  var dash = raw.split(/\s*[-–—]\s*/)[0].trim();
+  if (dash) arr.push(normTitle(dash));
+  return arr.filter(Boolean).filter(function (v, i, a) { return a.indexOf(v) === i; });
+}
+/* 命中即判为非原曲完整版：翻唱/现场/歌单/串烧/改编等，重罚避免串到别的歌 */
+var NON_ORIGINAL = /(翻唱|cover|钢琴|吉他|弹唱|鼓谱|舞蹈|跳舞|跳操|reaction|反应|串烧|歌单|循环|混剪|remix|现场|live|首唱|演唱会|伴奏|纯音乐|教学|解说|降调|升调|加速|慢速|sped|slowed|karaoke|dj版|dj混音)/i;
+
+/* 相关度打分：歌名必须命中（否则直接淘汰），歌手/时长匹配加分，
+   非原曲类型重罚，播放量仅作次要权重。返回 -1 表示串歌。 */
+function relevance(t, title, artist, dur) {
+  var bases = titleBases(title);
+  if (!bases.length) return 0;
+  var tn = normTitle(t.n);
+  var hit = bases.some(function (b) { return tn.indexOf(b) >= 0; });
+  if (!hit) return -1;
+  var score = 100;
+  var an = normTitle(artist);
+  if (an && (normTitle(t.n).indexOf(an) >= 0 || normTitle(t.a).indexOf(an) >= 0)) score += 35;
+  // 歌名越靠标题前面越可能是原曲（"歌名 - 歌手" 优于 "歌手新歌串烧…歌名"）
+  var pos = Math.min.apply(null, bases.map(function (b) { var p = tn.indexOf(b); return p < 0 ? 999 : p; }));
+  score -= Math.min(15, pos / 2);
+  if (dur > 0 && t.d > 0) {
+    var diff = Math.abs(t.d - dur);
+    if (diff <= 4) score += 35;
+    else if (diff <= 12) score += 22;
+    else if (diff <= 25) score += 8;
+    else if (diff <= 60) score -= 15;
+    else score -= 60; // 歌单/串烧/破碎版时长差一个量级
+  }
+  if (NON_ORIGINAL.test(t.n)) score -= 55;
+  var deco = (t.n.match(/[【】《》]/g) || []).length;
+  score -= Math.min(12, deco * 2);
+  score += Math.min(12, Math.log10(1 + t.play) * 1.3);
+  return score;
+}
+
+/* 搜索 B站视频。q 支持 "歌名 歌手"；额外传 title/artist/dur 做相关度排序，
+   避免按播放量取到首唱现场、歌单或同名不同曲。无 title 时保持旧的播放量排序。 */
+async function search(q, page, opts) {
   page = Math.max(1, page || 1);
+  opts = opts || {};
   var api = 'https://api.bilibili.com/x/web-interface/wbi/search/type?search_type=video&keyword=' +
     encodeURIComponent(q) + '&page=' + page;
   var r = await fetch(api, { headers: BH });
@@ -48,8 +101,19 @@ async function search(q, page) {
       t: []
     };
   }).filter(function (t) { return t.id && t.n; });
-  // 按播放量排序，完整版/官方音源通常播放量更高，排在前面
-  tracks.sort(function (a, b) { return b.play - a.play; });
+  var title = String(opts.title || '').trim();
+  if (title) {
+    var artist = String(opts.artist || '').trim();
+    var dur = Number(opts.dur) || 0;
+    tracks.forEach(function (t) { t._score = relevance(t, title, artist, dur); });
+    // 淘汰明确串歌的（歌名都不在标题里）；若全被淘汰则保留全部按分数排序兜底
+    var good = tracks.filter(function (t) { return t._score >= 0; });
+    if (good.length) tracks = good;
+    tracks.sort(function (a, b) { return (b._score - a._score) || (b.play - a.play); });
+  } else {
+    tracks.sort(function (a, b) { return b.play - a.play; });
+  }
+  tracks.forEach(function (t) { delete t._score; });
   return { tracks: tracks, total: Number(d.data.numResults) || tracks.length };
 }
 
@@ -152,7 +216,11 @@ export async function onRequestGet(context) {
     if (a === 'search') {
       var kw = (q.get('q') || '').trim();
       if (!kw) return json({ tracks: [], total: 0 });
-      var res = await search(kw, parseInt(q.get('p') || '1', 10));
+      var res = await search(kw, parseInt(q.get('p') || '1', 10), {
+        title: q.get('title') || '',
+        artist: q.get('artist') || '',
+        dur: q.get('dur') || 0
+      });
       return json(res);
     }
     if (a === 'url') {
