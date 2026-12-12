@@ -3,6 +3,7 @@
    同源函数走 EdgeOne 节点稳定可用；返回 JSON {url, pic, lrc}。 */
 
 var UA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0 Safari/537.36';
+var WORKER = 'https://cache.yuelunovo.dpdns.org';
 
 function safe(u) {
   return String(u || '').replace(/^http:\/\//, 'https://').replace(/\+/g, '%2B');
@@ -18,10 +19,20 @@ function levelChain(br) {
 var LEVEL_BR = { standard: 128000, higher: 320000, exhigh: 320000, lossless: 999000 };
 
 async function neteaseUrl(id, br) {
-  // 关键：网易云对 GET 直链端点在数据中心出口返回 404/504，且 v1 在无 Cookie 时
-  // 常返回 code:404 url:null。实测 POST 老端点 (/api/song/enhance/player/url)
-  // 带 csrf_token 在 EdgeOne / Cloudflare 出口均能拿到真实直链。
-  // 按所选音质 br 逐级降级，取第一个真正有 url 的结果。
+  // 关键：网易云对所有直链端点在 EdgeOne 出口均返回 code:404 url:null（GET/POST/带Cookie 都实测无效），
+  // 而 Cloudflare Worker 出口的 POST 老端点能拿到真实直链。优先经 Worker 网关解析，
+  // 前端仍只请求同源 /api/url，Worker 国内可达且只作服务端上游，波动时再回退 EdgeOne 直连。
+  for (var wa = 0; wa < 2; wa++) {
+    try {
+      var w = await fetch(WORKER + '/?a=url&server=netease&id=' + encodeURIComponent(id) + '&br=' + encodeURIComponent(br), {
+        headers: { 'User-Agent': UA }, signal: AbortSignal.timeout ? AbortSignal.timeout(15000) : undefined
+      });
+      var wd = await w.json();
+      if (wd && wd.url) return { url: safe(wd.url), br: wd.br || LEVEL_BR[br] || 320000 };
+    } catch (e) { /* Worker 波动，重试一次 */ }
+  }
+
+  // EdgeOne 直连兜底：按所选音质逐级降级（部分 id/出口仍可能成功）
   var levels = levelChain(br);
   var brs = levels.map(function (lv) { return LEVEL_BR[lv] || 128000; });
   for (var attempt = 0; attempt < 2; attempt++) {

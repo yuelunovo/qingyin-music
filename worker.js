@@ -84,22 +84,27 @@ async function search(q, page, n) {
 }
 
 /* ---------- 直链：Meting 302 -> QQ CDN，转 HTTPS ---------- */
-async function resolve(id, server) {
+async function resolve(id, server, br) {
   server = server || 'tencent';
   if (!id) return null;
 
-  // 网易云数字 ID 保留旧通道（部分场景可用）
+  // 网易云数字 ID：POST 老端点，按所选音质逐级降级（br 为码率字符串）
   if (server === 'netease' && /^\d+$/.test(id)) {
-    try {
-      var nr = await fetch('https://music.163.com/api/song/enhance/player/url', {
-        method: 'POST',
-        headers: Object.assign({}, UA, { 'Content-Type': 'application/x-www-form-urlencoded' }),
-        body: 'ids=%5B' + id + '%5D&br=128000&csrf_token='
-      });
-      var nd = await nr.json();
-      var item = nd && nd.data && nd.data[0];
-      if (item && item.url) return safeAudioUrl(item.url);
-    } catch (e) { /* 落到 Meting */ }
+    var QUALITY = { standard: 128000, high: 320000, exhigh: 320000, lossless: 999000 };
+    var target = Number(br) || QUALITY[br] || 320000;
+    var chain = [target, 320000, 128000].filter(function (v, i, a) { return a.indexOf(v) === i; });
+    for (var i = 0; i < chain.length; i++) {
+      try {
+        var nr = await fetch('https://music.163.com/api/song/enhance/player/url', {
+          method: 'POST',
+          headers: Object.assign({}, UA, { 'Content-Type': 'application/x-www-form-urlencoded' }),
+          body: 'ids=%5B' + id + '%5D&br=' + chain[i] + '&csrf_token='
+        });
+        var nd = await nr.json();
+        var item = nd && nd.data && nd.data[0];
+        if (item && item.url) return safeAudioUrl(item.url);
+      } catch (e) { /* 下一档 */ }
+    }
   }
 
   // Meting 的 type=url 返回 302 到 CDN；manual 模式拿 Location，不下载音频体
@@ -174,7 +179,7 @@ export default {
       if (!id) return json({ error: 'Missing id' }, 400);
       var server = q.get('server') || 'tencent';
       try {
-        var real = await resolve(id, server);
+        var real = await resolve(id, server, q.get('br'));
         if (!real) return json({ error: '该歌曲无可用直链（可能需 VIP / 版权限制）', id: id }, 404);
         if (q.get('redirect') === '1') {
           return new Response(null, { status: 302, headers: { Location: real } });
