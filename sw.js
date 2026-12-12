@@ -25,8 +25,9 @@ self.addEventListener('fetch', function (e) {
   if (req.method !== 'GET') return;
   var url = new URL(req.url);
 
-  // 音频由 IndexedDB 管理，SW 不介入
-  if (url.pathname.indexOf('/meting/') > -1 || /audio|mp3|\.m4a/i.test(url.pathname)) return;
+  // 音频由 IndexedDB 管理，SW 不介入；/api/ 为动态歌词接口，不能缓存住旧响应
+  if (url.pathname.indexOf('/api/') === 0 || url.pathname.indexOf('/meting/') > -1 ||
+      /audio|mp3|\.m4a/i.test(url.pathname)) return;
 
   if (url.origin === self.location.origin) {
     // 页面：缓存优先 + 后台更新。弱网/断网都能秒开，联网时静默刷新

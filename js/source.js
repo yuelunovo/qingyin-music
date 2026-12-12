@@ -161,11 +161,18 @@
   }
 
   var Source = {
-    /* 歌词地址：只依赖 id/server，与音源直链解析解耦。
-       即使音源(a=url / type=song)波动或 VIP 无直链，歌词照样能取。 */
+    /* 歌词地址：优先同源 EdgeOne Function（直连官方接口，无第三方限流），
+       失败时再回退 Meting。只依赖 id/server，与音源直链解析解耦。 */
     lyricUrl: function (track) {
       if (!track || !track.id) return '';
       if (track.lrc) return String(track.lrc).replace(/^http:\/\//, 'https://');
+      var server = track.s === 'kugou' ? 'kugou' : (track.s === 'netease' ? 'netease' : 'tencent');
+      return '/api/lyric?server=' + encodeURIComponent(server) + '&id=' + encodeURIComponent(track.id);
+    },
+
+    /* 回退歌词地址：第三方 Meting（有每日限额，仅作兜底） */
+    lyricFallbackUrl: function (track) {
+      if (!track || !track.id) return '';
       var server = track.s === 'kugou' ? 'kugou' : (track.s === 'netease' ? 'netease' : 'tencent');
       return METING[0] + '?server=' + server + '&type=lrc&id=' + encodeURIComponent(track.id);
     },

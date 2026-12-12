@@ -533,6 +533,20 @@
     return out.sort(function (a, b) { return a.t - b.t; });
   }
 
+  /* 歌词双通道：同源官方接口优先，失败再退第三方 Meting。
+     同源端点由 EdgeOne Pages Function 实现，不受 Meting 每日限额影响。 */
+  function fetchLyricText(track, primary) {
+    function tryUrl(url) {
+      if (!url) return Promise.resolve('');
+      return Source.lyric(url).then(function (t) { return (t && t.indexOf('[') > -1) ? t : ''; });
+    }
+    return tryUrl(primary).then(function (t) {
+      if (t) return t;
+      var fb = Source.lyricFallbackUrl(track);
+      return (fb && fb !== primary) ? tryUrl(fb) : '';
+    });
+  }
+
   function loadLyric(track) {
     var key = (track.s || 'tencent') + ':' + track.id;
     $('#lyricTitle').textContent = track.n;
@@ -545,17 +559,12 @@
       return false;
     }).then(function (hit) {
       // 歌词请求不因"离线模式"跳过：Worker 网关在国内直连可能被重置导致误判离线，
-      // 但歌词走的是独立接口，依然可取。真断网时 fetch 会快速失败并显示"暂无歌词"。
+      // 但歌词走的是同源接口，依然可取。真断网时 fetch 会快速失败并显示"暂无歌词"。
       if (hit) return;
-      // 歌词地址由 id/server 直接构造，不依赖音源直链解析（音源波动曾导致歌词连带失败）
-      var lrcUrl = track.lrc || Source.lyricUrl(track);
-      if (lrcUrl) {
-        return Source.lyric(lrcUrl).then(function (text) {
-          if (text && text.indexOf('[') > -1) return text;
-          throw new Error('歌词为空');
-        });
-      }
-      throw new Error('无歌词地址');
+      return fetchLyricText(track, track.lrc || Source.lyricUrl(track)).then(function (t) {
+        if (!t) throw new Error('歌词为空');
+        return t;
+      });
     }).then(function (text) {
       if (!text) return;
       CacheDB.put('lyrics', { id: key, text: text, at: Date.now() });
@@ -629,8 +638,8 @@
     // 歌词地址独立构造：音源解析失败也不影响歌词缓存
     var lrcUrl = t.lrc || Source.lyricUrl(t);
     var lyricP = lrcUrl
-      ? Source.lyric(lrcUrl).then(function (text) {
-          if (text && text.indexOf('[') > -1) return CacheDB.put('lyrics', { id: key, text: text, at: Date.now() });
+      ? fetchLyricText(t, lrcUrl).then(function (text) {
+          if (text) return CacheDB.put('lyrics', { id: key, text: text, at: Date.now() });
         }).catch(function () {})
       : Promise.resolve();
     return meta(t).then(function (m) {
