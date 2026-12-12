@@ -42,7 +42,8 @@
     online: navigator.onLine !== false, searchSeq: 0, searching: false, fromCache: false,
     searchTotal: 0, searchPage: 0, searchMore: false, loadingMore: false,
     metaCache: {}, objectUrl: null, coverUrls: {}, lyrics: [], lyricIdx: -1,
-    autoCache: load('qy.autocache', true), cacheRows: []
+    autoCache: load('qy.autocache', true), cacheRows: [],
+    immersiveOpen: false, sleepMin: 0, sleepTimer: null
   };
   var audio = $('#audio');
 
@@ -379,8 +380,21 @@
   }
 
   /* ---------------- 播放 ---------------- */
+  /* 切歌第一步：立刻停旧曲并解开 src，加载新曲期间绝不残留上一首的声音 */
+  function stopAudio() {
+    clearTimeout(audio._cacheTimer);
+    audio.pause();
+    audio.removeAttribute('src');
+    audio.load();
+    if (S.objectUrl) { URL.revokeObjectURL(S.objectUrl); S.objectUrl = null; }
+    S.playing = false;
+    syncPlayState();
+    syncProgress();
+  }
+
   function play(track) {
     if (!track) return;
+    stopAudio();
     S.current = track;
     var key = (track.s || 'tencent') + ':' + track.id;
     S.index = S.queue.findIndex(function (t) { return t.id === track.id && (t.s || 'tencent') === (track.s || 'tencent'); });
@@ -413,25 +427,75 @@
         setStatus('音源不可用');
       });
     }).catch(function () {
-      meta(track).then(function (m) { audio.src = m.url; audio.play().catch(function () {}); });
+      meta(track).then(function (m) {
+        if (S.current !== track) return;
+        audio.src = m.url;
+        audio.play().catch(function () { toast('播放失败，点击播放重试'); });
+      }).catch(function (e) {
+        if (S.current !== track) return;
+        toast(e.message || '无法获取播放地址');
+        setStatus('音源不可用');
+      });
     });
 
     loadLyric(track);
     renderView();
   }
 
+  /* 底部播放器与沉浸模式共用同一份状态：所有控件一次同步，避免两处 UI 打架 */
+  function each(list, fn) { list.forEach(function (sel) { var el = $(sel); if (el) fn(el); }); }
+
+  function syncPlayState() {
+    var html = S.playing ? '<svg><use href="#i-pause"/></svg>' : '<svg><use href="#i-play"/></svg>';
+    var label = S.playing ? '暂停' : '播放';
+    each(['#btnPlay', '#imPlay'], function (b) { b.innerHTML = html; b.setAttribute('aria-label', label); });
+    $('#immersive').classList.toggle('playing', !!S.playing && !!audio.src);
+  }
+
+  function syncProgress() {
+    var d = audio.duration || 0, c = audio.currentTime || 0, r = d ? c / d : 0;
+    each(['#seek', '#imSeek'], function (el) { el.value = Math.round(r * 1000); setFill(el, r * 100); });
+    each(['#timeCur', '#imTimeCur'], function (el) { el.textContent = fmt(c); });
+    each(['#timeDur', '#imTimeDur'], function (el) { el.textContent = fmt(d); });
+  }
+
+  function setCoverImage(u) {
+    var small = $('#pCoverImg'), ph = $('#pCover .cover-ph');
+    var big = $('#imCoverImg'), bph = $('#imCoverPh');
+    if (u) {
+      if (small.getAttribute('src') !== u) {
+        small.src = u; big.src = u;
+        $('#imBg').style.backgroundImage = 'url("' + String(u).replace(/"/g, '%22') + '")';
+      }
+      small.hidden = false; ph.hidden = true; big.hidden = false; bph.hidden = true;
+    } else {
+      small.hidden = true; ph.hidden = false;
+      big.hidden = true; bph.hidden = false;
+      $('#imBg').style.backgroundImage = '';
+    }
+  }
+
   function setStatus(text) {
-    var el = $('#pArtist');
-    if (el && S.current) el.textContent = (S.current.a || '未知歌手') + ' · ' + text;
+    if (!S.current) return;
+    var v = (S.current.a || '未知歌手') + ' · ' + text;
+    var a = $('#pArtist'), b = $('#imArtist');
+    if (a) a.textContent = v;
+    if (b) b.textContent = v;
   }
 
   function updatePlayerMeta() {
     var t = S.current;
     if (!t) return;
+    var artist = t.a || '未知歌手';
+    var state = isCached(t) ? '已缓存' : '在线';
     $('#pTitle').textContent = t.n;
-    $('#pArtist').textContent = (t.a || '未知歌手') + ' · ' + (isCached(t) ? '已缓存' : '在线');
+    $('#pArtist').textContent = artist + ' · ' + state;
+    $('#imTitle').textContent = t.n;
+    $('#imArtist').textContent = artist + ' · ' + state;
     $('#pFav').classList.toggle('on', isFav(t));
+    $('#imFav').classList.toggle('on', isFav(t));
     $('#btnCache').classList.toggle('on', isCached(t));
+    $('#imCache').classList.toggle('on', isCached(t));
     updateCover();
   }
 
@@ -439,16 +503,29 @@
     var t = S.current;
     if (!t) return;
     var u = coverUrl(t);
-    var img = $('#pCoverImg'), ph = $('#pCover .cover-ph');
-    if (u) {
-      img.src = u; img.hidden = false; ph.hidden = true;
-    } else {
-      img.hidden = true; ph.hidden = false;
-    }
+    setCoverImage(u);
     // 拿到元数据后再刷新封面
     if (!u && S.online) meta(t).then(function () {
-      if (S.current === t) { var u2 = coverUrl(t); if (u2) { img.src = u2; img.hidden = false; ph.hidden = true; } }
+      if (S.current === t) { var u2 = coverUrl(t); if (u2) setCoverImage(u2); }
     }).catch(function () {});
+  }
+
+  function syncShuffle() {
+    each(['#btnShuffle', '#imShuffle'], function (b) { b.classList.toggle('on', S.shuffle); });
+  }
+  function syncRepeat() {
+    var href = S.repeat === 'one' ? '#i-one' : '#i-repeat';
+    var title = S.repeat === 'one' ? '单曲循环' : S.repeat === 'none' ? '不循环' : '列表循环';
+    each(['#btnRepeat', '#imRepeat'], function (b) {
+      b.querySelector('use').setAttribute('href', href);
+      b.classList.toggle('on', S.repeat !== 'all');
+      b.title = title;
+    });
+  }
+  function syncVolumeUI() {
+    var v = audio.volume || 0;
+    each(['#volume', '#imVolume'], function (el) { el.value = Math.round(v * 100); setFill(el, v * 100); });
+    each(['#btnMute', '#imMute'], function (b) { b.querySelector('use').setAttribute('href', v === 0 ? '#i-mute' : '#i-volume'); });
   }
 
   function togglePlay() {
@@ -481,32 +558,13 @@
     if (i >= 0) play(S.queue[i]);
   }
 
-  audio.addEventListener('play', function () {
-    S.playing = true;
-    $('#btnPlay').innerHTML = '<svg><use href="#i-pause"/></svg>';
-    $('#btnPlay').setAttribute('aria-label', '暂停');
-  });
-  audio.addEventListener('pause', function () {
-    S.playing = false;
-    $('#btnPlay').innerHTML = '<svg><use href="#i-play"/></svg>';
-    $('#btnPlay').setAttribute('aria-label', '播放');
-  });
-  audio.addEventListener('loadedmetadata', function () {
-    $('#timeDur').textContent = fmt(audio.duration);
-    $('#seek').value = 0;
-    setFill($('#seek'), 0);
-    $('#timeCur').textContent = '0:00';
-  });
+  audio.addEventListener('play', function () { S.playing = true; syncPlayState(); });
+  audio.addEventListener('pause', function () { S.playing = false; syncPlayState(); });
+  audio.addEventListener('loadedmetadata', syncProgress);
   audio.addEventListener('timeupdate', function () {
     // 播放已在推进，若状态文字还停留在"加载中/缓存中"则恢复，避免卡住
-    var artistEl = $('#pArtist');
-    if (artistEl && S.current && /加载中|音源失效|缓存 \d+%/.test(artistEl.textContent)) updatePlayerMeta();
-    if (audio.duration) {
-      var ratio = audio.currentTime / audio.duration;
-      $('#seek').value = Math.round(ratio * 1000);
-      setFill($('#seek'), ratio * 100);
-      $('#timeCur').textContent = fmt(audio.currentTime);
-    }
+    if (S.current && /加载中|音源失效|缓存 \d+%/.test($('#pArtist').textContent)) updatePlayerMeta();
+    syncProgress();
     updateLyric();
   });
   audio.addEventListener('ended', function () {
@@ -541,6 +599,9 @@
   });
 
   /* ---------------- 歌词 ---------------- */
+  function setLyricHTML(html) {
+    each(['#lyricBody', '#imLyricBody'], function (el) { el.innerHTML = html; });
+  }
   function parseLRC(text) {
     var out = [];
     String(text || '').split(/\r?\n/).forEach(function (line) {
@@ -572,7 +633,7 @@
     $('#lyricTitle').textContent = track.n;
     $('#lyricSub').textContent = track.a || '';
     S.lyrics = []; S.lyricIdx = -1;
-    $('#lyricBody').innerHTML = '<p class="lyric-empty">歌词加载中…</p>';
+    setLyricHTML('<p class="lyric-empty">歌词加载中…</p>');
 
     CacheDB.get('lyrics', key).then(function (row) {
       if (row && row.text) { applyLyric(row.text); return true; }
@@ -590,34 +651,48 @@
       CacheDB.put('lyrics', { id: key, text: text, at: Date.now() });
       if (S.current === track) applyLyric(text);
     }).catch(function () {
-      if (S.current === track) $('#lyricBody').innerHTML = '<p class="lyric-empty">暂无歌词</p>';
+      if (S.current === track) setLyricHTML('<p class="lyric-empty">暂无歌词</p>');
     });
   }
 
   function applyLyric(text) {
     S.lyrics = parseLRC(text);
-    if (!S.lyrics.length) { $('#lyricBody').innerHTML = '<p class="lyric-empty">暂无歌词</p>'; return; }
-    $('#lyricBody').innerHTML = S.lyrics.map(function (l, i) {
+    if (!S.lyrics.length) { setLyricHTML('<p class="lyric-empty">暂无歌词</p>'); return; }
+    setLyricHTML(S.lyrics.map(function (l, i) {
       return '<p data-i="' + i + '">' + esc(l.text) + '</p>';
-    }).join('');
+    }).join(''));
     S.lyricIdx = -1;
+    updateLyric();
   }
 
   function updateLyric() {
-    if (!S.lyrics.length || !$('#lyricPanel').classList.contains('open')) return;
+    if (!S.lyrics.length) return;
+    if (!$('#lyricPanel').classList.contains('open') && !S.immersiveOpen) return;
     var t = audio.currentTime, idx = -1;
     for (var i = 0; i < S.lyrics.length; i++) {
       if (S.lyrics[i].t <= t + 0.15) idx = i; else break;
     }
     if (idx === S.lyricIdx) return;
     S.lyricIdx = idx;
-    var ps = $$('#lyricBody p');
-    ps.forEach(function (p, i) { p.classList.toggle('active', i === idx); });
-    var active = ps[idx];
-    if (active) {
-      var box = $('#lyricBody');
-      box.scrollTop = Math.max(0, active.offsetTop - box.clientHeight / 2 + active.offsetHeight / 2);
-    }
+    each(['#lyricBody', '#imLyricBody'], function (box) {
+      var ps = box.querySelectorAll('p');
+      for (var i = 0; i < ps.length; i++) ps[i].classList.toggle('active', i === idx);
+      var active = ps[idx];
+      if (active) box.scrollTop = Math.max(0, active.offsetTop - box.clientHeight / 2 + active.offsetHeight / 2);
+    });
+  }
+
+  /* 创意功能：点歌词跳到那一句，零依赖、零网络请求 */
+  function bindLyricJump(sel) {
+    $(sel).addEventListener('click', function (e) {
+      var p = e.target.closest && e.target.closest('p[data-i]');
+      if (!p || !S.current || !audio.duration) return;
+      var l = S.lyrics[Number(p.getAttribute('data-i'))];
+      if (!l) return;
+      audio.currentTime = Math.min(l.t + 0.02, Math.max(0, audio.duration - 0.2));
+      if (audio.paused) audio.play().catch(function () {});
+      updateLyric();
+    });
   }
 
   /* ---------------- 收藏 / 最近 / 缓存 ---------------- */
@@ -706,50 +781,75 @@
       S.searchSeq++; S.results = []; S.query = ''; renderView();
     };
 
-    $('#btnPlay').onclick = togglePlay;
-    $('#btnNext').onclick = nextTrack;
-    $('#btnPrev').onclick = prevTrack;
-    $('#btnShuffle').onclick = function () {
+    each(['#btnPlay', '#imPlay'], function (b) { b.onclick = togglePlay; });
+    each(['#btnNext', '#imNext'], function (b) { b.onclick = nextTrack; });
+    each(['#btnPrev', '#imPrev'], function (b) { b.onclick = prevTrack; });
+
+    function toggleShuffle() {
       S.shuffle = !S.shuffle; save('qy.shuffle', S.shuffle);
-      $('#btnShuffle').classList.toggle('on', S.shuffle);
+      syncShuffle();
       toast(S.shuffle ? '随机播放已开启' : '随机播放已关闭');
-    };
-    $('#btnRepeat').onclick = function () {
+    }
+    each(['#btnShuffle', '#imShuffle'], function (b) { b.onclick = toggleShuffle; });
+
+    function cycleRepeat() {
       S.repeat = S.repeat === 'all' ? 'one' : S.repeat === 'one' ? 'none' : 'all';
       save('qy.repeat', S.repeat);
-      var use = $('#btnRepeat use');
-      use.setAttribute('href', S.repeat === 'one' ? '#i-one' : '#i-repeat');
-      $('#btnRepeat').classList.toggle('on', S.repeat !== 'all');
-      $('#btnRepeat').title = S.repeat === 'one' ? '单曲循环' : S.repeat === 'none' ? '不循环' : '列表循环';
+      syncRepeat();
       toast($('#btnRepeat').title);
-    };
-    $('#seek').addEventListener('input', function (e) {
-      if (!audio.duration) return;
-      var pct = Number(e.target.value) / 10;
-      setFill(e.target, pct);
-      audio.currentTime = pct / 100 * audio.duration;
+    }
+    each(['#btnRepeat', '#imRepeat'], function (b) { b.onclick = cycleRepeat; });
+
+    each(['#seek', '#imSeek'], function (el) {
+      el.addEventListener('input', function (e) {
+        if (!audio.duration) return;
+        var pct = Number(e.target.value) / 10;
+        each(['#seek', '#imSeek'], function (x) { setFill(x, pct); });
+        audio.currentTime = pct / 100 * audio.duration;
+      });
     });
-    $('#volume').addEventListener('input', function (e) {
-      audio.volume = Number(e.target.value) / 100;
-      setFill(e.target, audio.volume * 100);
-      save('qy.volume', audio.volume);
-      $('#btnMute use').setAttribute('href', audio.volume === 0 ? '#i-mute' : '#i-volume');
+    each(['#volume', '#imVolume'], function (el) {
+      el.addEventListener('input', function (e) {
+        audio.volume = Number(e.target.value) / 100;
+        each(['#volume', '#imVolume'], function (x) { setFill(x, audio.volume * 100); });
+        save('qy.volume', audio.volume);
+        each(['#btnMute', '#imMute'], function (b) {
+          b.querySelector('use').setAttribute('href', audio.volume === 0 ? '#i-mute' : '#i-volume');
+        });
+      });
     });
-    $('#btnMute').onclick = function () {
+    function toggleMute() {
       audio.volume = audio.volume ? 0 : (Number($('#volume').value) / 100 || 0.8);
-      $('#volume').value = Math.round(audio.volume * 100);
-      setFill($('#volume'), audio.volume * 100);
-      $('#btnMute use').setAttribute('href', audio.volume ? '#i-volume' : '#i-mute');
-    };
-    $('#pFav').onclick = function () { if (S.current) toggleFav(S.current); };
-    $('#btnCache').onclick = function () { if (S.current) cacheTrack(S.current); };
+      syncVolumeUI();
+      save('qy.volume', audio.volume);
+    }
+    each(['#btnMute', '#imMute'], function (b) { b.onclick = toggleMute; });
+
+    each(['#pFav', '#imFav'], function (b) {
+      b.onclick = function () { if (S.current) toggleFav(S.current); };
+    });
+    each(['#btnCache', '#imCache'], function (b) {
+      b.onclick = function () { if (S.current) cacheTrack(S.current); };
+    });
+
+    $('#imTimer').onclick = cycleSleep;
+    $('#imClose').onclick = function () { toggleImmersive(false); };
+    $('.im-stage').addEventListener('click', function (e) {
+      if (e.target === e.currentTarget) toggleImmersive(false);
+    });
+    bindLyricJump('#lyricBody');
+    bindLyricJump('#imLyricBody');
+
     $('#btnLyric').onclick = toggleLyric;
-    $('#pCover').onclick = toggleLyric;
+    $('#pCover').onclick = function () { toggleImmersive(true); };
     $('#lyricClose').onclick = toggleLyric;
     document.addEventListener('keydown', function (e) {
       if (e.target.tagName === 'INPUT') return;
       if (e.code === 'Space') { e.preventDefault(); togglePlay(); }
-      if (e.key === 'Escape' && $('#lyricPanel').classList.contains('open')) toggleLyric();
+      if (e.key === 'Escape') {
+        if (S.immersiveOpen) toggleImmersive(false);
+        else if ($('#lyricPanel').classList.contains('open')) toggleLyric();
+      }
     });
     window.addEventListener('online', function () { S.online = true; updateNet(); toast('网络已恢复'); });
     window.addEventListener('offline', function () { S.online = false; updateNet(); toast('已离线，可播放缓存歌曲'); });
@@ -760,6 +860,46 @@
     var open = p.classList.toggle('open');
     p.setAttribute('aria-hidden', open ? 'false' : 'true');
     if (open) updateLyric();
+  }
+
+  function toggleImmersive(force) {
+    var open = typeof force === 'boolean' ? force : !S.immersiveOpen;
+    if (open === S.immersiveOpen) return;
+    S.immersiveOpen = open;
+    var el = $('#immersive');
+    el.classList.toggle('open', open);
+    el.setAttribute('aria-hidden', open ? 'false' : 'true');
+    if (open) {
+      updatePlayerMeta();
+      syncProgress();
+      syncPlayState();
+      updateLyric();
+    }
+  }
+
+  /* 创意功能：睡眠定时，点一下切换 关 / 15 / 30 / 60 分钟，纯本地计时 */
+  function updateSleepBtn() {
+    var b = $('#imTimer');
+    b.classList.toggle('on', !!S.sleepMin);
+    $('#imTimerText').textContent = S.sleepMin ? S.sleepMin + '分' : '';
+    b.title = S.sleepMin ? '睡眠定时 ' + S.sleepMin + ' 分钟，点击调整' : '睡眠定时';
+  }
+  function cycleSleep() {
+    var steps = [0, 15, 30, 60];
+    var next = steps[(steps.indexOf(S.sleepMin) + 1) % steps.length];
+    clearTimeout(S.sleepTimer);
+    S.sleepTimer = null;
+    S.sleepMin = next;
+    if (next) {
+      S.sleepTimer = setTimeout(function () {
+        audio.pause();
+        S.sleepMin = 0;
+        updateSleepBtn();
+        toast('睡眠定时已结束');
+      }, next * 60000);
+    }
+    updateSleepBtn();
+    toast(next ? '睡眠定时：' + next + ' 分钟后停止' : '睡眠定时已关闭');
   }
 
   function updateNet() {
@@ -793,12 +933,12 @@
   /* ---------------- 启动 ---------------- */
   function init() {
     audio.volume = load('qy.volume', 0.8);
-    $('#volume').value = Math.round(audio.volume * 100);
-    setFill($('#volume'), audio.volume * 100);
     setFill($('#seek'), 0);
-    $('#btnShuffle').classList.toggle('on', S.shuffle);
-    $('#btnRepeat').classList.toggle('on', S.repeat !== 'all');
-    $('#btnRepeat use').setAttribute('href', S.repeat === 'one' ? '#i-one' : '#i-repeat');
+    syncShuffle();
+    syncRepeat();
+    syncVolumeUI();
+    syncPlayState();
+    updateSleepBtn();
     bindEvents();
     updateNet();
     probeNetwork();

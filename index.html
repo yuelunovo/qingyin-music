@@ -6,7 +6,7 @@
 <meta name="theme-color" content="#0b0e11">
 <meta name="description" content="轻音 - 免费、免登录、高音质。极轻量音乐播放器，弱网与离线依然流畅。">
 <link rel="manifest" href="manifest.webmanifest">
-<link rel="stylesheet" href="css/style.css?v=5">
+<link rel="stylesheet" href="css/style.css?v=6">
 <title>轻音 · 免费听歌</title>
 </head>
 <body>
@@ -34,6 +34,8 @@
   <symbol id="i-list" viewBox="0 0 24 24"><path d="M8 6h13M8 12h13M8 18h13M3.5 6h.01M3.5 12h.01M3.5 18h.01"/></symbol>
   <symbol id="i-trash" viewBox="0 0 24 24"><path d="M4 7h16M9 7V4h6v3M6 7l1 13h10l1-13M10 11v6M14 11v6"/></symbol>
   <symbol id="i-cached" viewBox="0 0 24 24"><path d="M20 12a8 8 0 1 1-2.3-5.6M20 4v5h-5"/><path d="m9 12 2 2 4-4"/></symbol>
+  <symbol id="i-expand" viewBox="0 0 24 24"><path d="M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5"/></symbol>
+  <symbol id="i-moon" viewBox="0 0 24 24"><path d="M20 14.5A8.5 8.5 0 0 1 9.5 4 8.5 8.5 0 1 0 20 14.5Z"/></symbol>
 </svg>
 
 <div class="app">
@@ -78,7 +80,7 @@
 
 <footer class="player" id="player" aria-label="播放器">
   <div class="p-track">
-    <button class="p-cover" id="pCover" aria-label="打开歌词">
+    <button class="p-cover" id="pCover" aria-label="进入沉浸听歌模式" title="沉浸听歌">
       <span class="cover-ph"><svg><use href="#i-disc"/></svg></span>
       <img id="pCoverImg" alt="" hidden>
     </button>
@@ -124,6 +126,49 @@
   <div class="lyric-body" id="lyricBody"><p class="lyric-empty">暂无歌词</p></div>
 </div>
 
+<!-- 沉浸听歌：DOM 常驻但不请求任何资源，打开时才填封面/歌词 -->
+<div class="immersive" id="immersive" aria-hidden="true" role="dialog" aria-modal="true" aria-label="沉浸听歌">
+  <div class="im-bg" id="imBg"></div>
+  <div class="im-glow" aria-hidden="true"></div>
+  <header class="im-top">
+    <button class="icon-btn" id="imClose" aria-label="退出沉浸模式" title="退出 (Esc)"><svg><use href="#i-expand"/></svg></button>
+    <div class="im-top-meta"><strong id="imTitle">轻音</strong><span id="imArtist">选一首歌开始</span></div>
+    <button class="icon-btn im-timer-btn" id="imTimer" aria-label="睡眠定时" title="睡眠定时"><svg><use href="#i-moon"/></svg><em id="imTimerText"></em></button>
+  </header>
+  <div class="im-stage">
+    <div class="im-disc-col">
+      <div class="im-disc" id="imDisc">
+        <div class="im-disc-face"><img id="imCoverImg" alt="专辑封面" hidden><svg id="imCoverPh"><use href="#i-disc"/></svg></div>
+        <span class="im-hole" aria-hidden="true"></span>
+      </div>
+      <p class="im-disc-hint">沉浸听歌 · Esc 退出</p>
+    </div>
+    <div class="im-lyric-col">
+      <div class="im-lyric-head"><span>歌词</span><small>点击歌词可跳转</small></div>
+      <div class="lyric-body im-lyric" id="imLyricBody"><p class="lyric-empty">选一首歌开始</p></div>
+    </div>
+  </div>
+  <footer class="im-bottom">
+    <div class="im-progress">
+      <span class="time" id="imTimeCur">0:00</span>
+      <input type="range" id="imSeek" min="0" max="1000" value="0" aria-label="播放进度">
+      <span class="time" id="imTimeDur">0:00</span>
+    </div>
+    <div class="im-controls">
+      <button class="icon-btn small" id="imShuffle" aria-label="随机播放" title="随机播放"><svg><use href="#i-shuffle"/></svg></button>
+      <button class="icon-btn" id="imPrev" aria-label="上一首"><svg><use href="#i-prev"/></svg></button>
+      <button class="play-btn" id="imPlay" aria-label="播放"><svg><use href="#i-play"/></svg></button>
+      <button class="icon-btn" id="imNext" aria-label="下一首"><svg><use href="#i-next"/></svg></button>
+      <button class="icon-btn small" id="imRepeat" aria-label="循环模式" title="列表循环"><svg><use href="#i-repeat"/></svg></button>
+    </div>
+    <div class="im-extra">
+      <button class="icon-btn" id="imFav" aria-label="收藏" title="收藏"><svg><use href="#i-heart"/></svg></button>
+      <button class="icon-btn" id="imCache" aria-label="缓存歌曲" title="缓存到本地"><svg><use href="#i-download"/></svg></button>
+      <div class="volume"><button class="icon-btn small" id="imMute" aria-label="静音"><svg><use href="#i-volume"/></svg></button><input type="range" id="imVolume" min="0" max="100" value="80" aria-label="音量"></div>
+    </div>
+  </footer>
+</div>
+
 <div class="toast" id="toast" role="status" aria-live="polite"></div>
 
 <script>
@@ -131,8 +176,8 @@
    本地 / HTTP 部署留空即可，缓存会直连音源。 */
 window.QINGYIN_CACHE_WORKER = 'https://cache.yuelunovo.dpdns.org/';
 </script>
-<script src="js/source.js?v=5"></script>
-<script src="js/db.js?v=5"></script>
-<script src="js/app.js?v=5"></script>
+<script src="js/source.js?v=6"></script>
+<script src="js/db.js?v=6"></script>
+<script src="js/app.js?v=6"></script>
 </body>
 </html>

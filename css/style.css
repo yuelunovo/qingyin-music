@@ -237,9 +237,85 @@ input[type=range]::-moz-range-thumb{width:11px;height:11px;border:0;border-radiu
 .lyric-body p.active{color:var(--text);font-weight:600;transform:translateX(4px)}
 .lyric-empty{text-align:center;color:var(--faint);padding-top:60px}
 
+/* ---------- 沉浸听歌 ---------- */
+/* 常驻 DOM 但 visibility:hidden，不布局、不命中、不发请求；动画只用 transform/opacity */
+.immersive{
+  position:fixed;inset:0;z-index:80;display:flex;flex-direction:column;overflow:hidden;
+  background:#080b0e;opacity:0;visibility:hidden;transform:scale(1.015);
+  transition:opacity .3s var(--ease),transform .3s var(--ease),visibility .3s;
+}
+.immersive.open{opacity:1;visibility:visible;transform:none}
+.im-bg{
+  position:absolute;inset:-12%;pointer-events:none;background-size:cover;background-position:center;
+  filter:blur(70px) saturate(1.3);opacity:.28;transform:scale(1.05);
+}
+.im-glow{
+  position:absolute;left:12%;top:18%;width:48vw;height:48vw;max-width:560px;max-height:560px;
+  border-radius:50%;pointer-events:none;opacity:.55;
+  background:radial-gradient(circle,rgba(87,199,163,.18),transparent 68%);
+  filter:blur(24px);transition:opacity .6s;
+}
+.immersive.playing .im-glow{opacity:1;animation:breathe 6s ease-in-out infinite}
+@keyframes breathe{50%{transform:scale(1.12);opacity:.6}}
+.im-top{position:relative;z-index:2;flex:0 0 auto;display:flex;align-items:center;gap:14px;padding:18px 28px 6px}
+.im-top-meta{flex:1;min-width:0;text-align:center}
+.im-top-meta strong{display:block;font-size:15px;font-weight:650;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.im-top-meta span{display:block;font-size:11px;color:var(--muted);margin-top:2px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.im-timer-btn{position:relative}
+.im-timer-btn em{position:absolute;top:-4px;right:-12px;font-style:normal;font-size:10px;font-weight:700;color:var(--accent)}
+.im-timer-btn.on{color:var(--accent)}
+.im-stage{
+  position:relative;z-index:1;flex:1;min-height:0;display:grid;
+  grid-template-columns:minmax(260px,44%) minmax(0,1fr);align-items:center;
+  gap:clamp(22px,5vw,76px);padding:8px clamp(28px,7vw,110px) 6px;
+}
+.im-disc-col{display:flex;flex-direction:column;align-items:center;gap:16px;min-width:0}
+.im-disc{
+  position:relative;width:min(42vh,340px);height:min(42vh,340px);border-radius:50%;display:grid;place-items:center;
+  background:repeating-radial-gradient(circle at center,#1b1e23 0 2px,#111419 2px 5px);
+  box-shadow:0 28px 70px rgba(0,0,0,.55),inset 0 0 0 1px rgba(255,255,255,.07);
+  animation:spin 22s linear infinite;animation-play-state:paused;
+}
+.immersive.playing .im-disc{animation-play-state:running}
+.im-disc-face{
+  width:62%;height:62%;border-radius:50%;overflow:hidden;display:grid;place-items:center;
+  background:linear-gradient(145deg,#26312e,#13181c);box-shadow:0 0 0 6px rgba(0,0,0,.35);
+}
+.im-disc-face img{width:100%;height:100%;object-fit:cover}
+.im-disc-face svg{width:38%;height:38%;color:rgba(255,255,255,.35)}
+.im-disc-face img[hidden],.im-disc-face svg[hidden]{display:none}
+.im-hole{position:absolute;top:50%;left:50%;width:5.5%;height:5.5%;border-radius:50%;background:#0a0c0f;
+  box-shadow:0 0 0 2px rgba(255,255,255,.1);transform:translate(-50%,-50%)}
+.im-disc-hint{margin:0;font-size:11px;letter-spacing:1.5px;color:var(--faint)}
+.im-lyric-col{display:flex;flex-direction:column;min-height:0;max-height:min(60vh,560px)}
+.im-lyric-head{display:flex;align-items:baseline;gap:10px;padding:0 4px 10px;color:var(--muted)}
+.im-lyric-head span{font-size:12px;letter-spacing:2px}
+.im-lyric-head small{font-size:10px;color:var(--faint)}
+.im-lyric{flex:1;min-height:0;padding:8px 8px 60px;
+  -webkit-mask-image:linear-gradient(to bottom,transparent,#000 9%,#000 84%,transparent);
+  mask-image:linear-gradient(to bottom,transparent,#000 9%,#000 84%,transparent)}
+.im-lyric p{margin:0 0 14px;font-size:clamp(14px,1.5vw,19px);line-height:1.75;cursor:pointer;
+  color:rgba(238,242,244,.5);transition:color .3s,transform .3s var(--ease)}
+.im-lyric p:hover{color:rgba(238,242,244,.78)}
+.im-lyric p.active{color:var(--text);font-weight:650;transform:translateX(6px)}
+.im-lyric .lyric-empty{text-align:center;padding-top:20%;cursor:default}
+.im-bottom{
+  position:relative;z-index:2;flex:0 0 auto;display:grid;
+  grid-template-columns:minmax(0,1fr) auto minmax(0,1fr);align-items:center;gap:18px;
+  padding:10px clamp(28px,7vw,110px) calc(20px + env(safe-area-inset-bottom));
+  border-top:1px solid var(--line);background:rgba(8,11,14,.5);
+}
+.im-progress{display:flex;align-items:center;gap:10px;min-width:0}
+.im-progress input{flex:1;min-width:0}
+.im-controls{display:flex;align-items:center;gap:16px}
+.im-controls .play-btn{width:52px;height:52px}
+.im-controls .play-btn svg{width:22px;height:22px}
+.im-extra{display:flex;align-items:center;justify-content:flex-end;gap:8px}
+.im-extra #imVolume{width:76px}
+
 /* Toast */
 .toast{
-  position:fixed;left:50%;bottom:calc(var(--player) + 22px);z-index:60;transform:translate(-50%,12px);
+  position:fixed;left:50%;bottom:calc(var(--player) + 22px);z-index:90;transform:translate(-50%,12px);
   padding:9px 16px;border-radius:9px;background:var(--panel3);border:1px solid var(--line2);
   font-size:12px;color:var(--text);opacity:0;pointer-events:none;transition:opacity .2s,transform .2s var(--ease);
   box-shadow:0 12px 32px rgba(0,0,0,.45);
@@ -282,6 +358,31 @@ input[type=range]::-moz-range-thumb{width:11px;height:11px;border:0;border-radiu
   .p-track .fav-btn{display:none}
   /* 歌词面板手机端不透明，避免背后列表透出 */
   .lyric-panel{background:#0f1318}
+  /* 沉浸模式：唱片在上、歌词在下、控制在底部，一屏放得下 */
+  .im-bg{inset:-20%;filter:blur(50px);opacity:.18}
+  .im-glow{left:50%;top:6%;width:70vw;height:70vw;transform:translateX(-50%)}
+  .im-top{padding:12px 14px 2px;gap:8px}
+  .im-top .icon-btn{width:30px;height:30px}
+  .im-stage{grid-template-columns:1fr;grid-template-rows:auto minmax(0,1fr);gap:8px;padding:2px 18px 0;overflow:hidden}
+  .im-disc-col{gap:6px}
+  .im-disc{width:min(27vh,190px);height:min(27vh,190px)}
+  .im-disc-hint{display:none}
+  /* grid item 必须 stretch + min-height:0，否则长歌词会把行撑开、滚不动 */
+  .im-lyric-col{max-height:none;min-height:0;align-self:stretch;overflow:hidden}
+  .im-lyric-head{padding-bottom:4px}
+  .im-lyric{padding-bottom:20px;overflow-y:auto}
+  .im-lyric p{font-size:15px;margin-bottom:10px}
+  .im-bottom{grid-template-columns:1fr;gap:8px;padding:8px 18px calc(12px + env(safe-area-inset-bottom))}
+  .im-progress{order:1}
+  .im-controls{order:2;justify-content:center;gap:22px}
+  .im-extra{order:3;justify-content:center;gap:18px}
+  .im-extra #imVolume{width:66px}
+  .im-extra .volume{display:flex}
+}
+@media (max-height:520px){
+  .im-disc{width:min(20vh,120px);height:min(20vh,120px)}
+  .im-lyric-head{display:none}
+  .im-bottom{padding-top:4px;padding-bottom:6px}
 }
 @media (max-width:560px){
   .hero-side{display:none}
