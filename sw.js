@@ -1,5 +1,5 @@
 /* 轻音 Service Worker — 静态资源缓存，弱网与离线秒开 */
-var CACHE = 'qingyin-shell-v2';
+var CACHE = 'qingyin-shell-v3';
 var SHELL = [
   './', './index.html', './manifest.webmanifest', './icon.svg',
   './css/style.css', './js/source.js', './js/db.js', './js/app.js',
@@ -29,13 +29,16 @@ self.addEventListener('fetch', function (e) {
   if (url.pathname.indexOf('/meting/') > -1 || /audio|mp3|\.m4a/i.test(url.pathname)) return;
 
   if (url.origin === self.location.origin) {
-    // 页面：网络优先，离线回退缓存
+    // 页面：缓存优先 + 后台更新。弱网/断网都能秒开，联网时静默刷新
     if (req.mode === 'navigate') {
-      e.respondWith(fetch(req).then(function (r) {
-        var copy = r.clone();
-        caches.open(CACHE).then(function (c) { c.put('./index.html', copy); });
-        return r;
-      }).catch(function () { return caches.match('./index.html'); }));
+      e.respondWith(caches.match('./index.html').then(function (hit) {
+        var net = fetch(req).then(function (r) {
+          var copy = r.clone();
+          caches.open(CACHE).then(function (c) { c.put('./index.html', copy); });
+          return r;
+        }).catch(function () { return hit; });
+        return hit || net;
+      }));
       return;
     }
     // 静态资源：缓存优先

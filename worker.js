@@ -151,6 +151,9 @@ export default {
     var q = url.searchParams;
     var action = q.get('a');
 
+    // 轻量连通性探测（前端弱网判断用）
+    if (action === 'ping') return json({ ok: true });
+
     // 兼容旧参数
     if (!action && q.get('type') === 'url' && q.get('id')) action = 'url';
     if (!action && q.get('url')) action = 'proxy';

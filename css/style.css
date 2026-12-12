@@ -247,7 +247,7 @@ input[type=range]::-moz-range-thumb{width:11px;height:11px;border:0;border-radiu
 .toast.show{opacity:1;transform:translate(-50%,0)}
 
 @media (max-width:900px){
-  :root{--player:76px}
+  :root{--player:104px}
   .app{grid-template-columns:1fr}
   .sidebar{display:none}
   .topbar{height:auto;min-height:60px;flex-wrap:wrap;padding:9px 14px;gap:8px}
@@ -255,22 +255,33 @@ input[type=range]::-moz-range-thumb{width:11px;height:11px;border:0;border-radiu
   .search-wrap{order:1;flex:1;max-width:none}
   .net-mobile{display:grid;place-items:center;order:1;width:30px;height:30px}
   .net-mobile.off{color:var(--danger)}
-  .view{padding:18px 14px 32px}
+  .view{padding:18px 14px 24px}
   .hero{grid-template-columns:1fr}
   .hero-main{padding:22px}
   .hero-side{flex-direction:row}
   .stat{padding:12px 14px}
   .stat b{font-size:18px}
   .card-grid{grid-template-columns:repeat(auto-fill,minmax(132px,1fr));gap:10px}
-  .track-head,.track-row{grid-template-columns:30px minmax(0,1fr) 56px 64px;gap:8px}
+  .track-head,.track-row{grid-template-columns:24px minmax(0,1fr) 44px 62px;gap:6px}
   .t-album{display:none}
   .t-act .mini{display:none!important}
-  .player{grid-template-columns:minmax(0,1fr) auto;gap:8px;padding:0 12px}
-  .p-center{grid-column:1/-1;grid-row:2;gap:3px;margin-top:-8px}
+  /* 播放器：曲目行 / 进度条 / 控制行 三行，进度条完整可见 */
+  .player{
+    grid-template-columns:minmax(0,1fr) auto;
+    grid-template-rows:38px 16px 34px;
+    gap:0;padding:6px 12px 8px;align-content:center;
+  }
+  .p-track{grid-column:1;grid-row:1;gap:9px}
+  .p-cover{width:38px;height:38px;flex-basis:38px;border-radius:8px}
+  .p-right{grid-column:2;grid-row:1;gap:4px}
+  .p-center{grid-column:1/-1;grid-row:2/4;display:contents}
+  .p-progress{grid-column:1/-1;grid-row:2;width:100%;max-width:none;gap:8px}
+  .p-controls{grid-column:1/-1;grid-row:3;gap:16px;margin-top:2px}
   .p-controls .small,.p-right .volume{display:none}
-  .p-progress .time{font-size:9px}
-  .p-right{grid-column:2;grid-row:1}
+  .p-progress .time{font-size:10px}
   .p-track .fav-btn{display:none}
+  /* 歌词面板手机端不透明，避免背后列表透出 */
+  .lyric-panel{background:#0f1318}
 }
 @media (max-width:560px){
   .hero-side{display:none}

@@ -730,6 +730,30 @@
     $('#netMobile').classList.toggle('off', !S.online);
   }
 
+  /* 极弱网探测：navigator.onLine=true 不代表真能联网。
+     尝试请求一个轻量资源，失败/超时则切到离线模式，直接用本地缓存。
+     只在启动时探测一次，避免影响播放流畅度。 */
+  function probeNetwork() {
+    if (navigator.onLine === false) { S.online = false; updateNet(); return; }
+    var done = false;
+    var finish = function (ok) {
+      if (done) return;
+      done = true;
+      if (!ok && S.online) {
+        S.online = false;
+        updateNet();
+        toast('网络不可用，已切换到离线模式：可播放已缓存歌曲');
+      }
+    };
+    var timer = setTimeout(function () { finish(false); }, 6000);
+    var wb = window.QINGYIN_CACHE_WORKER ? String(window.QINGYIN_CACHE_WORKER).trim().replace(/\/+$/, '') : '';
+    var target = wb ? (wb + '/?a=ping') : 'data/library.json';
+    fetch(target, { mode: 'cors', cache: 'no-store' }).then(function (r) {
+      finish(r.ok || r.type === 'opaque');
+    }).catch(function () { finish(false); });
+    setTimeout(function () { clearTimeout(timer); }, 6100);
+  }
+
   /* ---------------- 启动 ---------------- */
   function init() {
     audio.volume = load('qy.volume', 0.8);
@@ -741,6 +765,7 @@
     $('#btnRepeat use').setAttribute('href', S.repeat === 'one' ? '#i-one' : '#i-repeat');
     bindEvents();
     updateNet();
+    probeNetwork();
     renderView();
 
     fetch('data/library.json', { cache: 'force-cache' }).then(function (r) {
