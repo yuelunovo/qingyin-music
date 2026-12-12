@@ -208,7 +208,9 @@
       return METING[0] + '?server=' + server + '&type=lrc&id=' + encodeURIComponent(track.id);
     },
 
-    /* 关键词搜索，主源 Worker 网关，失败回退 QQ/酷狗 JSONP。page 从 1 开始。 */
+    /* 关键词搜索：同源 EdgeOne 函数（网易云官方接口，直连稳定无限额）优先，
+       失败再退 Worker 网关 → QQ/酷狗 JSONP。page 从 1 开始。
+       全链路统一到网易云后，搜索结果的 id/server 与同源直链/歌词/封面接口一一对应。 */
     search: function (keyword, page, limit) {
       page = page || 1;
       limit = limit || 30;
@@ -216,28 +218,38 @@
       if (!kw) return Promise.resolve([]);
       var q = encodeURIComponent(kw);
 
-      // 优先走 Worker 音源网关（服务端请求 QQ 音乐，支持分页）
-      if (workerBase()) {
-        return withTimeout(fetchText(workerBase() + '/?a=search&q=' + q + '&p=' + page + '&n=' + limit), TIMEOUT)
-          .then(function (text) {
-            var d = unwrap(text);
-            if (!d || !Array.isArray(d.tracks)) throw new Error('bad response');
-            var tracks = d.tracks.filter(function (t) { return t && t.n; });
-            // Worker 网关异常时返回空数组，此时必须回退 JSONP，不能当作"无结果"
-            if (!tracks.length && page === 1) throw new Error('empty tracks');
-            tracks.total = Number(d.total) || tracks.length;
-            return tracks;
-          })
-          .catch(function () { return searchFallback(q, page, limit); });
+      function parseTracks(text) {
+        var d = unwrap(text);
+        if (!d || !Array.isArray(d.tracks)) throw new Error('bad response');
+        var tracks = d.tracks.filter(function (t) { return t && t.n; });
+        if (!tracks.length && page === 1) throw new Error('empty tracks');
+        tracks.total = Number(d.total) || tracks.length;
+        return tracks;
       }
-      return searchFallback(q, page, limit);
+      function legacy() {
+        if (workerBase()) {
+          return withTimeout(fetchText(workerBase() + '/?a=search&q=' + q + '&p=' + page + '&n=' + limit), TIMEOUT)
+            .then(parseTracks)
+            .catch(function () { return searchFallback(q, page, limit); });
+        }
+        return searchFallback(q, page, limit);
+      }
+
+      var api = '/api/search?q=' + q + '&p=' + page + '&n=' + limit;
+      return withTimeout(
+        fetch(api, { mode: 'cors', cache: 'no-store' }).then(function (r) {
+          if (!r.ok) throw new Error('HTTP ' + r.status);
+          return r.text();
+        }), TIMEOUT
+      ).then(parseTracks).catch(function () { return legacy(); });
     },
 
     /* 解析播放地址：同源 EdgeOne 函数优先（国内直连稳定、无限额），失败再退 Worker → Meting */
-    meta: function (track) {
+    meta: function (track, br) {
       var server = track.s === 'kugou' ? 'kugou' : (track.s === 'netease' ? 'netease' : 'tencent');
       var wb = workerBase();
       var pic = track.pic ? String(track.pic).replace(/^http:\/\//, 'https://') : '';
+      br = br || 'high';
 
       function legacy() {
         if (wb) {
@@ -253,7 +265,7 @@
         return metingMeta(track, server, pic);
       }
 
-      var api = '/api/url?server=' + encodeURIComponent(server) + '&id=' + encodeURIComponent(track.id);
+      var api = '/api/url?server=' + encodeURIComponent(server) + '&id=' + encodeURIComponent(track.id) + '&br=' + encodeURIComponent(br);
       return withTimeout(
         fetch(api, { mode: 'cors', cache: 'no-store' }).then(function (r) {
           if (!r.ok) throw new Error('HTTP ' + r.status);
@@ -262,7 +274,7 @@
       ).then(function (text) {
         var d = unwrap(text);
         if (!d || !d.url) throw new Error('同源未解析到直链');
-        return { url: d.url, pic: pic, lrc: track.lrc || '' };
+        return { url: d.url, pic: pic, lrc: track.lrc || '', br: d.br };
       }).catch(function () { return legacy(); });
     },
 

@@ -43,16 +43,21 @@
     searchTotal: 0, searchPage: 0, searchMore: false, loadingMore: false,
     metaCache: {}, objectUrl: null, coverUrls: {}, lyrics: [], lyricIdx: -1,
     autoCache: load('qy.autocache', true), cacheRows: [],
-    immersiveOpen: false, sleepMin: 0, sleepTimer: null, cachingKey: null
+    immersiveOpen: false, sleepMin: 0, sleepTimer: null, cachingKey: null,
+    quality: load('qy.quality', 'high'), downloading: false
   };
+  var QUALITY_LABEL = { standard: '标准', high: '高品质', lossless: '无损' };
   var audio = $('#audio');
 
   /* ---------------- 元数据与封面 ---------------- */
   function meta(track, force) {
+    // 缓存按 来源:ID:音质 维度隔离，切换音质不会拿到旧码率直链
     var key = (track.s || 'tencent') + ':' + track.id;
-    if (!force && S.metaCache[key]) return Promise.resolve(S.metaCache[key]);
-    return Source.meta(track).then(function (m) {
-      S.metaCache[key] = m;
+    var ck = key + ':' + S.quality;
+    if (!force && S.metaCache[ck]) return Promise.resolve(S.metaCache[ck]);
+    // 无论是否 force，都带上当前音质请求
+    return Source.meta(track, S.quality).then(function (m) {
+      S.metaCache[ck] = m;
       return m;
     });
   }
@@ -860,6 +865,14 @@
     each(['#btnCache', '#imCache'], function (b) {
       b.onclick = function () { if (S.current) cacheTrack(S.current); };
     });
+    each(['#btnQuality', '#imQuality'], function (b) { b.onclick = cycleQuality; });
+    each(['#btnDownload', '#imDownload'], function (b) { b.onclick = openDownloadDialog; });
+    $('#dlClose').onclick = closeDownloadDialog;
+    $('#dlCancel').onclick = closeDownloadDialog;
+    $('#dlConfirm').onclick = doDownload;
+    $('#downloadDialog').addEventListener('click', function (e) {
+      if (e.target === e.currentTarget) closeDownloadDialog();
+    });
 
     $('#imTimer').onclick = cycleSleep;
     $('#imClose').onclick = function () { toggleImmersive(false); };
@@ -876,7 +889,8 @@
       if (e.target.tagName === 'INPUT') return;
       if (e.code === 'Space') { e.preventDefault(); togglePlay(); }
       if (e.key === 'Escape') {
-        if (S.immersiveOpen) toggleImmersive(false);
+        if ($('#downloadDialog').classList.contains('open')) closeDownloadDialog();
+        else if (S.immersiveOpen) toggleImmersive(false);
         else if ($('#lyricPanel').classList.contains('open')) toggleLyric();
       }
     });
@@ -889,6 +903,131 @@
     var open = p.classList.toggle('open');
     p.setAttribute('aria-hidden', open ? 'false' : 'true');
     if (open) updateLyric();
+  }
+
+  /* ---------------- 音质切换 ----------------
+     标准 128k / 高品质 320k / 无损 999k（无版权或无会员自动降级）。
+     切换后清掉当前曲的直链缓存，若正在播放则用新音质无缝重播。 */
+  function syncQualityUI() {
+    each(['#btnQuality', '#imQuality'], function (b) {
+      b.title = '音质：' + QUALITY_LABEL[S.quality] + '（点击切换）';
+      b.setAttribute('aria-label', b.title);
+      var em = b.querySelector('em');
+      if (em) em.textContent = S.quality === 'lossless' ? 'HQ' : (S.quality === 'high' ? '320' : '128');
+      b.classList.toggle('on', S.quality !== 'high');
+    });
+  }
+  function cycleQuality() {
+    var steps = ['high', 'lossless', 'standard'];
+    S.quality = steps[(steps.indexOf(S.quality) + 1) % steps.length];
+    save('qy.quality', S.quality);
+    syncQualityUI();
+    toast('音质已切换：' + QUALITY_LABEL[S.quality] + (S.current ? '，正在重新加载' : ''));
+    if (!S.current) return;
+    var t = S.current;
+    var wasPlaying = !audio.paused;
+    var resumeAt = audio.currentTime || 0;
+    // 清掉该曲所有音质的直链缓存，强制重新解析
+    Object.keys(S.metaCache).forEach(function (k) {
+      if (k.indexOf((t.s || 'tencent') + ':' + t.id + ':') === 0) delete S.metaCache[k];
+    });
+    // 已缓存的本地音频不受音质档位影响（缓存时即固定），仅在线曲重解析
+    if (isCached(t)) return;
+    audio.pause();
+    setStatus('加载中…');
+    meta(t).then(function (m) {
+      if (S.current !== t) return;
+      audio.src = m.url;
+      if (resumeAt > 0) {
+        audio.addEventListener('loadedmetadata', function seek() {
+          audio.removeEventListener('loadedmetadata', seek);
+          try { audio.currentTime = Math.min(resumeAt, (audio.duration || resumeAt) - 1); } catch (e) {}
+        });
+      }
+      if (wasPlaying) audio.play().catch(function () { updatePlayerMeta(); });
+      else updatePlayerMeta();
+    }).catch(function () { if (S.current === t) { toast('该音质暂不可用'); updatePlayerMeta(); } });
+  }
+
+  /* ---------------- 下载音乐（可选封面 / 歌词）----------------
+     纯前端 Blob 下载，零依赖、零常驻请求；只有点"下载"才按需取资源。 */
+  function safeName(s) {
+    return String(s == null ? '' : s).replace(/[\\/:*?"<>|]/g, '_').replace(/\s+/g, ' ').trim();
+  }
+  function saveBlob(blob, filename) {
+    var url = URL.createObjectURL(blob);
+    var a = document.createElement('a');
+    a.href = url; a.download = filename;
+    document.body.appendChild(a); a.click(); a.remove();
+    setTimeout(function () { URL.revokeObjectURL(url); }, 4000);
+  }
+  function downloadBlobText(text, filename, type) {
+    saveBlob(new Blob([text], { type: type || 'text/plain;charset=utf-8' }), filename);
+  }
+
+  function openDownloadDialog() {
+    if (!S.current) { toast('请先选择一首歌'); return; }
+    var t = S.current;
+    var dlg = $('#downloadDialog');
+    $('#dlSongName').textContent = t.n + (t.a ? ' — ' + t.a : '');
+    $('#dlQuality').textContent = QUALITY_LABEL[S.quality];
+    dlg.classList.add('open');
+    dlg.setAttribute('aria-hidden', 'false');
+  }
+  function closeDownloadDialog() {
+    var dlg = $('#downloadDialog');
+    dlg.classList.remove('open');
+    dlg.setAttribute('aria-hidden', 'true');
+  }
+
+  function doDownload() {
+    if (S.downloading) return;
+    var t = S.current;
+    if (!t) { closeDownloadDialog(); return; }
+    var wantCover = $('#dlCover').checked;
+    var wantLyric = $('#dlLyric').checked;
+    var base = safeName(t.a ? t.a + ' - ' + t.n : t.n);
+    S.downloading = true;
+    var btn = $('#dlConfirm');
+    btn.disabled = true; btn.textContent = '下载中…';
+    closeDownloadDialog();
+    toast('开始下载：' + t.n);
+
+    // 音频：优先用已缓存的本地 Blob，否则按当前音质解析直链后下载
+    var audioP;
+    var key = (t.s || 'tencent') + ':' + t.id;
+    audioP = CacheDB.get('tracks', key).then(function (row) {
+      if (row && row.blob) return row.blob;
+      return meta(t).then(function (m) { return Source.download(m.url); });
+    });
+
+    audioP.then(function (blob) {
+      if (!blob || blob.size < 10000) throw new Error('音频内容异常');
+      saveBlob(blob, base + '.mp3');
+      return blob;
+    }).then(function () {
+      // 封面与歌词并行下载，任一失败不影响其他文件
+      var extras = [];
+      if (wantCover) {
+        extras.push(fetch('/api/pic?server=' + encodeURIComponent(t.s || 'tencent') + '&id=' + encodeURIComponent(t.albummid || t.id), { cache: 'no-store' })
+          .then(function (r) { if (!r.ok) throw new Error(); return r.blob(); })
+          .then(function (b) { saveBlob(b, base + '-封面.jpg'); }).catch(function () { toast('封面下载失败'); }));
+      }
+      if (wantLyric) {
+        extras.push(fetchLyricText(t, t.lrc || Source.lyricUrl(t)).then(function (text) {
+          if (!text) throw new Error();
+          downloadBlobText(text, base + '.lrc', 'application/octet-stream');
+        }).catch(function () { toast('歌词下载失败'); }));
+      }
+      return Promise.all(extras);
+    }).then(function () {
+      toast('下载完成：' + t.n);
+    }).catch(function (e) {
+      toast('下载失败：' + (e.message || '音源不可用'));
+    }).then(function () {
+      S.downloading = false;
+      btn.disabled = false; btn.textContent = '下载';
+    });
   }
 
   function toggleImmersive(force) {
@@ -967,6 +1106,7 @@
     syncRepeat();
     syncVolumeUI();
     syncPlayState();
+    syncQualityUI();
     updateSleepBtn();
     bindEvents();
     updateNet();

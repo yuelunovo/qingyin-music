@@ -6,7 +6,7 @@
 <meta name="theme-color" content="#0b0e11">
 <meta name="description" content="轻音 - 免费、免登录、高音质。极轻量音乐播放器，弱网与离线依然流畅。">
 <link rel="manifest" href="manifest.webmanifest">
-<link rel="stylesheet" href="css/style.css?v=7">
+<link rel="stylesheet" href="css/style.css?v=9">
 <title>轻音 · 免费听歌</title>
 </head>
 <body>
@@ -36,6 +36,8 @@
   <symbol id="i-cached" viewBox="0 0 24 24"><path d="M20 12a8 8 0 1 1-2.3-5.6M20 4v5h-5"/><path d="m9 12 2 2 4-4"/></symbol>
   <symbol id="i-expand" viewBox="0 0 24 24"><path d="M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5"/></symbol>
   <symbol id="i-moon" viewBox="0 0 24 24"><path d="M20 14.5A8.5 8.5 0 0 1 9.5 4 8.5 8.5 0 1 0 20 14.5Z"/></symbol>
+  <symbol id="i-quality" viewBox="0 0 24 24"><path d="M4 16V9m4 9V6m4 11v-5m4 7V7m4 10v-8" stroke-linecap="round"/></symbol>
+  <symbol id="i-export" viewBox="0 0 24 24"><path d="M12 3v12m0 0 4.5-4.5M12 15l-4.5-4.5M4 18v2h16v-2"/></symbol>
 </svg>
 
 <div class="app">
@@ -107,6 +109,8 @@
   </div>
 
   <div class="p-right">
+    <button class="icon-btn quality-btn" id="btnQuality" aria-label="音质" title="音质：标准"><svg><use href="#i-quality"/></svg><em id="qualityText">标准</em></button>
+    <button class="icon-btn" id="btnDownload" aria-label="下载音乐" title="下载音乐"><svg><use href="#i-export"/></svg></button>
     <button class="icon-btn" id="btnCache" aria-label="缓存歌曲" title="缓存到本地"><svg><use href="#i-download"/></svg></button>
     <button class="icon-btn" id="btnLyric" aria-label="歌词" title="歌词"><svg><use href="#i-lyric"/></svg></button>
     <div class="volume">
@@ -124,6 +128,18 @@
     <button class="icon-btn" id="lyricClose" aria-label="关闭歌词"><svg><use href="#i-close"/></svg></button>
   </div>
   <div class="lyric-body" id="lyricBody"><p class="lyric-empty">暂无歌词</p></div>
+</div>
+
+<!-- 下载选项：DOM 常驻不请求资源，点下载才取音频/封面/歌词 -->
+<div class="dl-dialog" id="downloadDialog" aria-hidden="true" role="dialog" aria-modal="true" aria-label="下载音乐">
+  <div class="dl-card">
+    <div class="dl-head"><strong>下载音乐</strong><button class="icon-btn" id="dlClose" aria-label="关闭"><svg><use href="#i-close"/></svg></button></div>
+    <p class="dl-song" id="dlSongName">—</p>
+    <label class="dl-opt"><input type="checkbox" id="dlCover" checked><span>同时下载封面 <small>JPG</small></span></label>
+    <label class="dl-opt"><input type="checkbox" id="dlLyric" checked><span>同时下载歌词 <small>LRC</small></span></label>
+    <p class="dl-note">音频按当前音质（<span id="dlQuality">高品质</span>）下载 · MP3</p>
+    <div class="dl-actions"><button class="dl-cancel" id="dlCancel">取消</button><button class="dl-confirm" id="dlConfirm">下载</button></div>
+  </div>
 </div>
 
 <!-- 沉浸听歌：DOM 常驻但不请求任何资源，打开时才填封面/歌词 -->
@@ -162,7 +178,9 @@
       <button class="icon-btn small" id="imRepeat" aria-label="循环模式" title="列表循环"><svg><use href="#i-repeat"/></svg></button>
     </div>
     <div class="im-extra">
+      <button class="icon-btn quality-btn" id="imQuality" aria-label="音质" title="音质：标准"><svg><use href="#i-quality"/></svg><em id="imQualityText">标准</em></button>
       <button class="icon-btn" id="imFav" aria-label="收藏" title="收藏"><svg><use href="#i-heart"/></svg></button>
+      <button class="icon-btn" id="imDownload" aria-label="下载音乐" title="下载音乐"><svg><use href="#i-export"/></svg></button>
       <button class="icon-btn" id="imCache" aria-label="缓存歌曲" title="缓存到本地"><svg><use href="#i-download"/></svg></button>
       <div class="volume"><button class="icon-btn small" id="imMute" aria-label="静音"><svg><use href="#i-volume"/></svg></button><input type="range" id="imVolume" min="0" max="100" value="80" aria-label="音量"></div>
     </div>
@@ -176,8 +194,8 @@
    本地 / HTTP 部署留空即可，缓存会直连音源。 */
 window.QINGYIN_CACHE_WORKER = 'https://cache.yuelunovo.dpdns.org/';
 </script>
-<script src="js/source.js?v=7"></script>
-<script src="js/db.js?v=7"></script>
-<script src="js/app.js?v=7"></script>
+<script src="js/source.js?v=9"></script>
+<script src="js/db.js?v=9"></script>
+<script src="js/app.js?v=9"></script>
 </body>
 </html>
