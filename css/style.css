@@ -69,6 +69,8 @@ svg{width:20px;height:20px;fill:none;stroke:currentColor;stroke-width:1.8;stroke
 #searchInput:focus{border-color:rgba(87,199,163,.5);background:var(--panel2)}
 #searchInput::-webkit-search-cancel-button{display:none}
 .search-clear,.search-spinner{position:absolute;right:12px;display:grid;place-items:center;color:var(--faint)}
+/* hidden 属性必须能覆盖上面的 display:grid，否则 spinner 一直转、清除按钮常驻 */
+.search-clear[hidden],.search-spinner[hidden]{display:none}
 .search-clear svg{width:16px;height:16px}
 .search-spinner svg{width:17px;height:17px;animation:spin 1s linear infinite}
 @keyframes spin{to{transform:rotate(360deg)}}
