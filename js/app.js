@@ -1100,6 +1100,11 @@
 
   /* ---------------- 趣味：手气不错 ---------------- */
   function surpriseMe() {
+    // 曲库可能还在异步加载，先等它到位再抽，避免刚进页面点击时无歌可抽
+    (S.libReady || Promise.resolve()).then(function () { doSurprise(); });
+  }
+
+  function doSurprise() {
     // 抽奖池优先级：收藏 > 最近 > 当前列表 > 热门曲库；排除正在播放的那首
     var pool = [];
     var seen = {};
@@ -1526,7 +1531,7 @@
     probeNetwork();
     renderView();
 
-    fetch('data/library.json', { cache: 'force-cache' }).then(function (r) {
+    S.libReady = fetch('data/library.json', { cache: 'force-cache' }).then(function (r) {
       if (!r.ok) throw new Error('HTTP ' + r.status);
       return r.json();
     }).then(function (data) {
