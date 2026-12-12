@@ -49,13 +49,22 @@
         var total = rows.reduce(function (s, r) { return s + ((r.blob && r.blob.size) || 0); }, 0);
         if (total <= limitBytes) return 0;
         rows.sort(function (a, b) { return (a.at || 0) - (b.at || 0); });
-        var removed = 0;
-        return rows.reduce(function (chain, r) {
-          if (total <= limitBytes) return chain;
-          total -= (r.blob && r.blob.size) || 0;
-          removed++;
-          return chain.then(function () { return DB.del('tracks', r.id); });
-        }, Promise.resolve()).then(function () { return removed; });
+        var doomed = [];
+        for (var i = 0; i < rows.length && total > limitBytes; i++) {
+          total -= (rows[i].blob && rows[i].blob.size) || 0;
+          doomed.push(rows[i].id);
+        }
+        if (!doomed.length) return 0;
+        // 一个事务批量删除：原先每首歌一次事务，超容量时会连续阻塞主线程
+        return open().then(function (d) {
+          return new Promise(function (resolve, reject) {
+            var t = d.transaction('tracks', 'readwrite');
+            var store = t.objectStore('tracks');
+            doomed.forEach(function (id) { store.delete(id); });
+            t.oncomplete = function () { resolve(doomed.length); };
+            t.onerror = function () { reject(t.error); };
+          });
+        });
       });
     },
 

@@ -161,6 +161,36 @@
     return String(u || '').replace(/^http:\/\//, 'https://');
   }
 
+  /* 单次下载：流式读 Blob，硬超时防挂死，进度按 3% 节流 */
+  function downloadOne(url, onProgress) {
+    var controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
+    var timer = setTimeout(function () { if (controller) controller.abort(); }, 60000);
+    function done() { clearTimeout(timer); }
+    var opts = { mode: 'cors', cache: 'no-store' };
+    if (controller) opts.signal = controller.signal;
+    return fetch(url, opts).then(function (r) {
+      if (!r.ok && r.status !== 206) throw new Error('下载失败 ' + r.status);
+      var total = Number(r.headers.get('Content-Length')) || 0;
+      if (!r.body || !onProgress) return r.blob().then(function (b) { done(); return b; }, function (e) { done(); throw e; });
+      var reader = r.body.getReader();
+      var chunks = [];
+      var got = 0, last = -1;
+      function pump() {
+        return reader.read().then(function (res) {
+          if (res.done) { done(); return new Blob(chunks, { type: r.headers.get('Content-Type') || 'audio/mpeg' }); }
+          chunks.push(res.value);
+          got += res.value.length;
+          if (total) {
+            var pct = Math.min(99, Math.round(got / total * 100));
+            if (pct >= last + 3) { last = pct; onProgress(pct); }
+          }
+          return pump();
+        });
+      }
+      return pump();
+    }).catch(function (e) { done(); throw e; });
+  }
+
   var Source = {
     /* 歌词地址：优先同源 EdgeOne Function（直连官方接口，无第三方限流），
        失败时再回退 Meting。只依赖 id/server，与音源直链解析解耦。 */
@@ -203,27 +233,37 @@
       return searchFallback(q, page, limit);
     },
 
-    /* 解析播放地址。Worker 配置时由它调官方接口拿直链；否则用 Meting。 */
+    /* 解析播放地址：同源 EdgeOne 函数优先（国内直连稳定、无限额），失败再退 Worker → Meting */
     meta: function (track) {
       var server = track.s === 'kugou' ? 'kugou' : (track.s === 'netease' ? 'netease' : 'tencent');
       var wb = workerBase();
       var pic = track.pic ? String(track.pic).replace(/^http:\/\//, 'https://') : '';
 
-      // Worker 音源网关：三种来源统一由服务端解析直链，失败再回退 Meting
-      if (wb) {
-        return withTimeout(
-          fetchText(wb + '/?a=url&server=' + encodeURIComponent(server) + '&id=' + encodeURIComponent(track.id)),
-          TIMEOUT
-        ).then(function (text) {
-          var d = unwrap(text);
-          if (!d || !d.url) throw new Error(d && d.error || '该歌曲无可用直链（可能需 VIP）');
-          return { url: d.url, pic: pic || (track.pic || ''), lrc: d.lrc || track.lrc || '' };
-        }).catch(function () {
-          return metingMeta(track, server, pic);
-        });
+      function legacy() {
+        if (wb) {
+          return withTimeout(
+            fetchText(wb + '/?a=url&server=' + encodeURIComponent(server) + '&id=' + encodeURIComponent(track.id)),
+            TIMEOUT
+          ).then(function (text) {
+            var d = unwrap(text);
+            if (!d || !d.url) throw new Error(d && d.error || '该歌曲无可用直链（可能需 VIP）');
+            return { url: urlAsHttps(d.url), pic: pic || (track.pic || ''), lrc: d.lrc || track.lrc || '' };
+          }).catch(function () { return metingMeta(track, server, pic); });
+        }
+        return metingMeta(track, server, pic);
       }
 
-      return metingMeta(track, server, pic);
+      var api = '/api/url?server=' + encodeURIComponent(server) + '&id=' + encodeURIComponent(track.id);
+      return withTimeout(
+        fetch(api, { mode: 'cors', cache: 'no-store' }).then(function (r) {
+          if (!r.ok) throw new Error('HTTP ' + r.status);
+          return r.text();
+        }), TIMEOUT
+      ).then(function (text) {
+        var d = unwrap(text);
+        if (!d || !d.url) throw new Error('同源未解析到直链');
+        return { url: d.url, pic: pic, lrc: track.lrc || '' };
+      }).catch(function () { return legacy(); });
     },
 
     /* 歌词文本：no-store 避免缓存住空响应；直取 Meting，不经过 Worker 网关 */
@@ -241,33 +281,20 @@
         .catch(function () { return false; });
     },
 
-    /* 下载完整音频 Blob，供离线缓存使用 */
+    /* 下载完整音频 Blob：官方 CDN 允许跨域，直连少一跳；失败才用 Worker 代理兜底 */
     download: function (url, onProgress) {
-      // HTTPS 站点走 Worker 代理；HTTP / localhost 直连
+      var direct = String(url);
+      var proxy = '';
       if (global.QINGYIN_CACHE_WORKER && /^https:$/.test(location.protocol)) {
         var worker = String(global.QINGYIN_CACHE_WORKER).trim().replace(/\/+$/, '');
         if (!/^https?:\/\//i.test(worker)) worker = 'https://' + worker;
-        url = worker + '/?url=' + encodeURIComponent(url);
+        proxy = worker + '/?url=' + encodeURIComponent(direct);
       } else if (global.QINGYIN_CACHE_PROXY) {
-        url = global.QINGYIN_CACHE_PROXY(url);
+        proxy = global.QINGYIN_CACHE_PROXY(direct);
       }
-      return fetch(url, { mode: 'cors', cache: 'no-store' }).then(function (r) {
-        if (!r.ok && r.status !== 206) throw new Error('下载失败 ' + r.status);
-        var total = Number(r.headers.get('Content-Length')) || 0;
-        if (!r.body || !onProgress) return r.blob();
-        var reader = r.body.getReader();
-        var chunks = [];
-        var got = 0;
-        function pump() {
-          return reader.read().then(function (res) {
-            if (res.done) return new Blob(chunks, { type: r.headers.get('Content-Type') || 'audio/mpeg' });
-            chunks.push(res.value);
-            got += res.value.length;
-            if (total) onProgress(Math.min(99, Math.round(got / total * 100)));
-            return pump();
-          });
-        }
-        return pump();
+      return downloadOne(direct, onProgress).catch(function (e) {
+        if (!proxy || proxy === direct) throw e;
+        return downloadOne(proxy, onProgress);
       });
     }
   };

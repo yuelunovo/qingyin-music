@@ -37,7 +37,11 @@ const SITE = process.env.QY_SITE || 'https://qingyin-music.yuelunovo.dpdns.org/'
     console.log('[初始]', JSON.stringify(await ev(`({
       rows:document.querySelectorAll('.track-row').length,
       immersive:!!document.querySelector('#immersive'),
-      hidden:document.querySelector('#immersive').getAttribute('aria-hidden')
+      hidden:document.querySelector('#immersive').getAttribute('aria-hidden'),
+      appJs:[...performance.getEntriesByType('resource')].filter(r=>/app\\.js/.test(r.name)).map(r=>r.name.split('/').pop()),
+      imPlayBound:typeof document.querySelector('#imPlay').onclick,
+      pCoverLabel:document.querySelector('#pCover').getAttribute('aria-label'),
+      sw:navigator.serviceWorker.controller?navigator.serviceWorker.controller.scriptURL:'none'
     })`)));
 
     // 播放首页第一首

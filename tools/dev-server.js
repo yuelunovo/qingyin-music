@@ -57,6 +57,23 @@ http.createServer(async (req, res) => {
     } catch (e) { res.writeHead(404); res.end(); }
     return;
   }
+  if (url.pathname === '/api/url') {
+    const server = (url.searchParams.get('server') || 'tencent').toLowerCase();
+    const id = (url.searchParams.get('id') || '').trim();
+    let result = null;
+    try {
+      if (server === 'netease' && /^\d+$/.test(id)) {
+        const r = await fetch('https://music.163.com/api/song/enhance/player/url?ids=%5B' + id + '%5D&br=320000',
+          { headers: { 'User-Agent': UA, 'Referer': 'https://music.163.com/' } });
+        const d = await r.json();
+        const item = d && d.data && d.data[0];
+        if (item && item.url) result = { url: String(item.url).replace(/^http:\/\//, 'https://').replace(/\+/g, '%2B') };
+      }
+    } catch (e) {}
+    res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' });
+    res.end(JSON.stringify(result || { error: '同源未解析到直链' }));
+    return;
+  }
   const rel = url.pathname === '/' ? '/index.html' : url.pathname.split('?')[0];
   const file = path.join(ROOT, decodeURIComponent(rel));
   if (!file.startsWith(ROOT)) { res.writeHead(403); res.end(); return; }

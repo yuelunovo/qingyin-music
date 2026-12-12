@@ -43,7 +43,7 @@
     searchTotal: 0, searchPage: 0, searchMore: false, loadingMore: false,
     metaCache: {}, objectUrl: null, coverUrls: {}, lyrics: [], lyricIdx: -1,
     autoCache: load('qy.autocache', true), cacheRows: [],
-    immersiveOpen: false, sleepMin: 0, sleepTimer: null
+    immersiveOpen: false, sleepMin: 0, sleepTimer: null, cachingKey: null
   };
   var audio = $('#audio');
 
@@ -85,10 +85,8 @@
     if (!url && S.metaCache[key] && S.metaCache[key].pic && !/injahow|meting/i.test(S.metaCache[key].pic)) url = S.metaCache[key].pic;
     if (!url && track.pic && !/injahow|meting/i.test(track.pic)) url = track.pic;
     if (url) {
+      // 封面从未写入 covers store，原先每行渲染都白开一个 IndexedDB 事务，长列表切页会卡
       S.coverUrls[key] = url;
-      CacheDB.get('covers', key).then(function (row) {
-        if (row && row.blob) S.coverUrls[key] = URL.createObjectURL(row.blob);
-      }).catch(function () {});
       return url;
     }
     return '';
@@ -563,7 +561,7 @@
   audio.addEventListener('loadedmetadata', syncProgress);
   audio.addEventListener('timeupdate', function () {
     // 播放已在推进，若状态文字还停留在"加载中/缓存中"则恢复，避免卡住
-    if (S.current && /加载中|音源失效|缓存 \d+%/.test($('#pArtist').textContent)) updatePlayerMeta();
+    if (S.current && !S.cachingKey && /加载中|音源失效|缓存 \d+%/.test($('#pArtist').textContent)) updatePlayerMeta();
     syncProgress();
     updateLyric();
   });
@@ -723,11 +721,32 @@
     $('#favCount').textContent = S.favorites.length;
     $('#cacheCount').textContent = S.cacheRows.length;
   }
+  /* 只改当前行的角标和按钮，不重建整页 DOM（搜索 50 行时重建会明显顿一下） */
+  function markCachedInList(t) {
+    $$('.track-row').forEach(function (row) {
+      if (row.dataset.id !== String(t.id)) return;
+      var name = row.querySelector('.t-name');
+      if (name && !name.querySelector('.t-badge')) {
+        var badge = document.createElement('span');
+        badge.className = 't-badge';
+        badge.textContent = '已缓存';
+        name.appendChild(badge);
+      }
+      var btn = row.querySelector('[data-act="cache"]');
+      if (btn) {
+        btn.classList.add('on');
+        var use = btn.querySelector('use');
+        if (use) use.setAttribute('href', '#i-cached');
+      }
+    });
+  }
+
   function cacheTrack(t, silent) {
     var key = (t.s || 'tencent') + ':' + t.id;
     if (isCached(t)) { if (!silent) toast('这首已经缓存过了'); return Promise.resolve(); }
     if (!S.online) { toast('离线状态无法缓存新歌曲'); return Promise.resolve(); }
     if (!silent) toast('开始缓存：' + t.n);
+    S.cachingKey = key;
     var btn = $('#btnCache');
     if (btn) btn.classList.add('on');
     // 歌词地址独立构造：音源解析失败也不影响歌词缓存
@@ -737,25 +756,35 @@
           if (text) return CacheDB.put('lyrics', { id: key, text: text, at: Date.now() });
         }).catch(function () {})
       : Promise.resolve();
+    var lastPct = -1;
     return meta(t).then(function (m) {
       // 音频与歌词并行缓存：歌词失败不影响音频缓存成功
-      var audioP = Source.download(m.url, function (pct) { if (!silent) setStatus('缓存 ' + pct + '%'); });
+      var audioP = Source.download(m.url, function (pct) {
+        if (silent || pct - lastPct < 5) return;
+        lastPct = pct;
+        setStatus('缓存 ' + pct + '%');
+      });
       return Promise.all([audioP, lyricP]).then(function (r) { return r[0]; });
     }).then(function (blob) {
       if (blob.size < 10000) throw new Error('音频内容异常');
       return CacheDB.put('tracks', { id: key, meta: { id: t.id, n: t.n, a: t.a, al: t.al, d: t.d, s: t.s || 'tencent' }, blob: blob, at: Date.now() });
     }).then(function () {
-      return CacheDB.trim();
-    }).then(function () {
-      return refreshCache();
-    }).then(function () {
-      updateCounts(); renderView(); updatePlayerMeta();
-      if (!silent) toast('已缓存：' + t.n);
-    }).catch(function (e) {
+      S.cachingKey = null;
+      // 先反馈，再干活：容量淘汰与全量刷新不挡住这一刻的 UI
+      updateCounts();
+      markCachedInList(t);
       updatePlayerMeta();
-      if (!silent) {
-        toast('缓存失败：' + (e.message || '音源不可用'));
-      }
+      if (!silent) toast('已缓存：' + t.n);
+      setTimeout(function () {
+        CacheDB.trim().then(function () { return refreshCache(); }).then(function () {
+          updateCounts();
+          if (S.view === 'offline') renderView();
+        }).catch(function () {});
+      }, 0);
+    }).catch(function (e) {
+      S.cachingKey = null;
+      updatePlayerMeta();
+      if (!silent) toast('缓存失败：' + (e.message || '音源不可用'));
     });
   }
 
