@@ -124,8 +124,11 @@
   function searchFallback(q, page, limit) {
     return withTimeout(qqJSONP('p=' + page + '&n=' + limit + '&w=' + q), TIMEOUT)
       .then(function (data) {
-        var list = (((data || {}).data || {}).song || {}).list || [];
-        return list.map(normalizeQQ).filter(function (t) { return t && t.n; });
+        var song = (((data || {}).data || {}).song) || {};
+        var list = song.list || [];
+        var tracks = list.map(normalizeQQ).filter(function (t) { return t && t.n; });
+        tracks.total = Number(song.totalnum) || tracks.length;
+        return tracks;
       })
       .catch(function () {
         var cb = 'kg_cb_' + Date.now();
@@ -166,15 +169,16 @@
       if (!kw) return Promise.resolve([]);
       var q = encodeURIComponent(kw);
 
-      // 优先走 Worker 音源网关（服务端请求网易云，曲库更全）
+      // 优先走 Worker 音源网关（服务端请求 QQ 音乐，支持分页）
       if (workerBase()) {
-        return withTimeout(fetchText(workerBase() + '/?a=search&q=' + q), TIMEOUT)
+        return withTimeout(fetchText(workerBase() + '/?a=search&q=' + q + '&p=' + page + '&n=' + limit), TIMEOUT)
           .then(function (text) {
             var d = unwrap(text);
             if (!d || !Array.isArray(d.tracks)) throw new Error('bad response');
             var tracks = d.tracks.filter(function (t) { return t && t.n; });
             // Worker 网关异常时返回空数组，此时必须回退 JSONP，不能当作"无结果"
-            if (!tracks.length) throw new Error('empty tracks');
+            if (!tracks.length && page === 1) throw new Error('empty tracks');
+            tracks.total = Number(d.total) || tracks.length;
             return tracks;
           })
           .catch(function () { return searchFallback(q, page, limit); });
@@ -196,7 +200,7 @@
         ).then(function (text) {
           var d = unwrap(text);
           if (!d || !d.url) throw new Error(d && d.error || '该歌曲无可用直链（可能需 VIP）');
-          return { url: d.url, pic: pic || (track.pic || ''), lrc: track.lrc || '' };
+          return { url: d.url, pic: pic || (track.pic || ''), lrc: d.lrc || track.lrc || '' };
         }).catch(function () {
           return metingMeta(track, server, pic);
         });

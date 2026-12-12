@@ -40,6 +40,7 @@
     shuffle: load('qy.shuffle', false), repeat: load('qy.repeat', 'all'),
     favorites: load('qy.favorites', []), recent: load('qy.recent', []),
     online: navigator.onLine !== false, searchSeq: 0, searching: false, fromCache: false,
+    searchTotal: 0, searchPage: 0, searchMore: false, loadingMore: false,
     metaCache: {}, objectUrl: null, coverUrls: {}, lyrics: [], lyricIdx: -1,
     autoCache: load('qy.autocache', true), cacheRows: []
   };
@@ -267,8 +268,41 @@
       loading +
       ((!S.results.length && !S.searching) ? emptyState('没有找到相关歌曲', '换个关键词试试，或检查网络连接。', 'i-search') : '') +
       (S.searching && S.results.length ? '<p style="color:var(--faint);font-size:11px;margin:14px 2px 0">正在搜索全网曲库…</p>' : '') +
+      (S.searchMore ? '<div style="text-align:center;margin:18px 0 6px"><button class="more" id="loadMore"' + (S.loadingMore ? ' disabled' : '') + '>' +
+        (S.loadingMore ? '正在加载…' : '加载更多 · 已显示 ' + S.results.length + ' / ' + S.searchTotal + ' 首') + '</button></div>' : '') +
       '</div>';
     bindList(v);
+    var more = $('#loadMore');
+    if (more) more.onclick = loadMoreResults;
+  }
+
+  /* 搜索结果分页加载：追加去重后重渲染 */
+  function loadMoreResults() {
+    if (!S.online || S.loadingMore || !S.searchMore) return;
+    var q = S.query, page = S.searchPage + 1, seq = S.searchSeq;
+    S.loadingMore = true;
+    renderSearch();
+    Source.search(q, page, 50).then(function (more) {
+      if (seq !== S.searchSeq) return;
+      S.loadingMore = false;
+      S.searchPage = page;
+      var seen = {};
+      S.results.forEach(function (t) { seen[(t.s || 'tencent') + ':' + t.id] = 1; });
+      (more || []).forEach(function (t) {
+        var k = (t.s || 'tencent') + ':' + t.id;
+        if (!seen[k]) { seen[k] = 1; S.results.push(t); }
+      });
+      S.searchMore = more && more.length > 0 && S.results.length < S.searchTotal;
+      S.results.sort(function (a, b) { return (a.fee === 1 ? 1 : 0) - (b.fee === 1 ? 1 : 0); });
+      renderSearch();
+      CacheDB.putSearch(q, S.results);
+    }).catch(function () {
+      if (seq !== S.searchSeq) return;
+      S.loadingMore = false;
+      S.searchMore = false;
+      renderSearch();
+      toast('加载更多失败，请稍后重试');
+    });
   }
 
   /* ---------------- 搜索 ---------------- */
@@ -280,6 +314,7 @@
     S.searching = S.online;
     S.fromCache = false;
     S.results = [];
+    S.searchTotal = 0; S.searchPage = 0; S.searchMore = false; S.loadingMore = false;
     renderSearch();
 
     // 第一步：此前搜索过的结果（无论热门还是小众，都按同样方式缓存）
@@ -299,7 +334,7 @@
     $('#searchSpinner').hidden = false;
 
     // 第二步：全网统一搜索，所有歌曲一视同仁
-    Source.search(q, 1, 30).then(function (remote) {
+    Source.search(q, 1, 50).then(function (remote) {
       if (seq !== S.searchSeq) return;
       $('#searchSpinner').hidden = true;
       S.searching = false;
@@ -308,8 +343,11 @@
       S.results = remote.slice().sort(function (a, b) {
         return (a.fee === 1 ? 1 : 0) - (b.fee === 1 ? 1 : 0);
       });
+      S.searchTotal = Number(remote.total) || S.results.length;
+      S.searchPage = 1;
+      S.searchMore = remote.length > 0 && S.results.length < S.searchTotal;
       renderSearch();
-      CacheDB.putSearch(q, remote);
+      CacheDB.putSearch(q, S.results);
       if (!remote.length) toast('没有找到相关歌曲');
     }).catch(function (err) {
       if (seq !== S.searchSeq) return;
@@ -345,7 +383,10 @@
       meta(track).then(function (m) {
         if (S.current !== track) return;
         audio.src = m.url;
-        audio.play().catch(function () { toast('播放失败，点击播放重试'); });
+        audio.play().catch(function () {
+          updatePlayerMeta();
+          toast('播放失败，点击播放重试');
+        });
       }).catch(function (e) {
         if (S.current !== track) return;
         toast(e.message || '无法获取播放地址');
@@ -437,6 +478,9 @@
     $('#timeCur').textContent = '0:00';
   });
   audio.addEventListener('timeupdate', function () {
+    // 播放已在推进，若状态文字还停留在"加载中/缓存中"则恢复，避免卡住
+    var artistEl = $('#pArtist');
+    if (artistEl && S.current && /加载中|音源失效|缓存 \d+%/.test(artistEl.textContent)) updatePlayerMeta();
     if (audio.duration) {
       var ratio = audio.currentTime / audio.duration;
       $('#seek').value = Math.round(ratio * 1000);
@@ -465,8 +509,9 @@
     }
   });
 
-  /* 播放后自动缓存（延迟 5 秒，避免抢占带宽影响流畅度） */
+  /* 真正开始播放后恢复状态文字（清除"加载中…"）；并延迟自动缓存 */
   audio.addEventListener('playing', function () {
+    if (S.current) updatePlayerMeta();
     if (!S.autoCache || !S.current || !S.online) return;
     clearTimeout(audio._cacheTimer);
     var t = S.current;
@@ -575,7 +620,14 @@
     var btn = $('#btnCache');
     if (btn) btn.classList.add('on');
     return meta(t).then(function (m) {
-      return Source.download(m.url, function (pct) { if (!silent) setStatus('缓存 ' + pct + '%'); });
+      // 音频与歌词并行缓存：歌词失败不影响音频缓存成功
+      var audioP = Source.download(m.url, function (pct) { if (!silent) setStatus('缓存 ' + pct + '%'); });
+      var lyricP = m.lrc
+        ? Source.lyric(m.lrc).then(function (text) {
+            if (text) return CacheDB.put('lyrics', { id: key, text: text, at: Date.now() });
+          }).catch(function () {})
+        : Promise.resolve();
+      return Promise.all([audioP, lyricP]).then(function (r) { return r[0]; });
     }).then(function (blob) {
       if (blob.size < 10000) throw new Error('音频内容异常');
       return CacheDB.put('tracks', { id: key, meta: { id: t.id, n: t.n, a: t.a, al: t.al, d: t.d, s: t.s || 'tencent' }, blob: blob, at: Date.now() });

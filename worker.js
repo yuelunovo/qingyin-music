@@ -53,13 +53,14 @@ function safeAudioUrl(u) {
 }
 
 /* ---------- 搜索：QQ 音乐公开接口 ---------- */
-async function search(q, page) {
+async function search(q, page, n) {
   var u = 'https://c.y.qq.com/soso/fcgi-bin/client_search_cp?p=' + (page || 1) +
-          '&n=30&w=' + encodeURIComponent(q) + '&format=json';
+          '&n=' + (n || 50) + '&w=' + encodeURIComponent(q) + '&format=json';
   var r = await fetch(u, { headers: UA });
   var d = await r.json();
-  var list = (d && d.data && d.data.song && d.data.song.list) || [];
-  return list.map(function (s) {
+  var song = (d && d.data && d.data.song) || {};
+  var list = song.list || [];
+  var result = list.map(function (s) {
     var mid = s.songmid || '';
     var singers = Array.isArray(s.singer)
       ? s.singer.map(function (x) { return x.name; }).join(' / ')
@@ -79,6 +80,7 @@ async function search(q, page) {
       fee: (Number(pay.payplay) > 0 || Number(s.isonly) > 0) ? 1 : 0
     };
   }).filter(function (t) { return t.id && t.n; });
+  return { tracks: result, total: Number(song.totalnum) || result.length };
 }
 
 /* ---------- 直链：Meting 302 -> QQ CDN，转 HTTPS ---------- */
@@ -158,7 +160,9 @@ export default {
       if (!kw) return json({ error: 'Missing q' }, 400);
       try {
         var page = Math.max(1, parseInt(q.get('p') || '1', 10) || 1);
-        return json({ tracks: await search(kw, page) });
+        var n = Math.min(50, Math.max(1, parseInt(q.get('n') || '50', 10) || 50));
+        var res = await search(kw, page, n);
+        return json({ tracks: res.tracks, total: res.total, page: page });
       } catch (e) { return json({ error: String(e && e.message || e), tracks: [] }, 502); }
     }
 
@@ -172,7 +176,8 @@ export default {
         if (q.get('redirect') === '1') {
           return new Response(null, { status: 302, headers: { Location: real } });
         }
-        return json({ url: real, id: id });
+        var lrc = METING + '?server=' + encodeURIComponent(server) + '&type=lrc&id=' + encodeURIComponent(id);
+        return json({ url: real, id: id, lrc: lrc });
       } catch (e) { return json({ error: String(e && e.message || e) }, 502); }
     }
 
