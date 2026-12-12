@@ -149,7 +149,9 @@
         '<span class="t-time">' + (t.d ? fmt(t.d) : '—') + '</span>' +
         '<span class="t-act">' +
           '<button class="' + (fav ? 'on' : '') + '" data-act="fav" aria-label="收藏" title="收藏"><svg><use href="#i-heart"/></svg></button>' +
-          '<button class="' + (cached ? 'on' : '') + '" data-act="cache" aria-label="缓存" title="' + (cached ? '已缓存' : '缓存到本地') + '"><svg><use href="#' + (cached ? 'i-cached' : 'i-download') + '"/></svg></button>' +
+          (opts.cachedView
+            ? '<button data-act="uncache" aria-label="删除缓存" title="删除缓存"><svg><use href="#i-trash"/></svg></button>'
+            : '<button class="' + (cached ? 'on' : '') + '" data-act="cache" aria-label="缓存" title="' + (cached ? '已缓存' : '缓存到本地') + '"><svg><use href="#' + (cached ? 'i-cached' : 'i-download') + '"/></svg></button>') +
           '<div class="mini"><button data-act="remove" title="从列表移除"><svg><use href="#i-close"/></svg></button></div>' +
         '</span></div>';
     }).join('') + '</div>';
@@ -171,6 +173,12 @@
           var act = btn.dataset.act;
           if (act === 'fav') toggleFav(t);
           else if (act === 'cache') cacheTrack(t);
+          else if (act === 'uncache') {
+            var k = (t.s || 'tencent') + ':' + t.id;
+            CacheDB.del('tracks', k).then(function () { return refreshCache(); }).then(function () {
+              renderView(); updateCounts(); toast('已删除缓存：' + t.n);
+            });
+          }
           else if (act === 'remove') removeFromCurrentView(t);
           return;
         }
@@ -208,7 +216,10 @@
   }
 
   function renderOffline() {
-    S.lastList = S.cacheRows.slice();
+    // 关键：渲染与点击查找必须用同一份 meta 数组。
+    // cacheRows 的 id 是复合键（source:id），而 meta.id 是纯 id，混用会导致 findTrack 匹配失败。
+    var list = S.cacheRows.map(function (t) { return t.meta || t; });
+    S.lastList = list.slice();
     var bytes = 0;
     S.cacheRows.forEach(function (t) { bytes += (t.blob && t.blob.size) || 0; });
     $('#view').innerHTML = '<div class="section"><div class="section-head"><h2>离线缓存<small>' +
@@ -216,7 +227,7 @@
       (S.cacheRows.length ? '<button class="more" id="clearCache">清空缓存</button>' : '') + '</div>' +
       '<p style="color:var(--muted);font-size:12px;margin:-4px 0 16px">缓存的歌曲与搜索过的关键词都保存在本机浏览器，断网也能搜到、能听。自动缓存：' +
       (S.autoCache ? '<button id="toggleAuto" style="color:var(--accent)">已开启</button>' : '<button id="toggleAuto" style="color:var(--warn)">已关闭</button>') + '</p>' +
-      trackList(S.cacheRows.map(function (t) { return t.meta || t; }), { emptyTitle: '还没有缓存歌曲', emptyText: '点击歌曲右侧的下载按钮，或播放后自动缓存。' }) + '</div>';
+      trackList(list, { cachedView: true, emptyTitle: '还没有缓存歌曲', emptyText: '点击歌曲右侧的下载按钮，或播放后自动缓存。' }) + '</div>';
     bindList($('#view'));
     var cc = $('#clearCache');
     if (cc) cc.onclick = function () {
