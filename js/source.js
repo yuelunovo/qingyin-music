@@ -244,38 +244,44 @@
       ).then(parseTracks).catch(function () { return legacy(); });
     },
 
-    /* 解析播放地址：同源 EdgeOne 函数优先（国内直连稳定、无限额），失败再退 Worker → Meting */
+    /* 解析播放地址：Worker 优先 → 同源 EdgeOne → Meting。
+       网易云直链端点对 EdgeOne 数据中心出口一律返回 code:404，只有 Worker(Cloudflare) 出口
+       能拿到真实直链；且浏览器在国内访问 Worker 域名可达，故 Worker 作主源，
+       同源 /api/url 保留为兜底（其内部也尝试 Worker，双保险）。 */
     meta: function (track, br) {
       var server = track.s === 'kugou' ? 'kugou' : (track.s === 'netease' ? 'netease' : 'tencent');
       var wb = workerBase();
       var pic = track.pic ? String(track.pic).replace(/^http:\/\//, 'https://') : '';
       br = br || 'high';
 
-      function legacy() {
-        if (wb) {
-          return withTimeout(
-            fetchText(wb + '/?a=url&server=' + encodeURIComponent(server) + '&id=' + encodeURIComponent(track.id)),
-            TIMEOUT
-          ).then(function (text) {
-            var d = unwrap(text);
-            if (!d || !d.url) throw new Error(d && d.error || '该歌曲无可用直链（可能需 VIP）');
-            return { url: urlAsHttps(d.url), pic: pic || (track.pic || ''), lrc: d.lrc || track.lrc || '' };
-          }).catch(function () { return metingMeta(track, server, pic); });
-        }
-        return metingMeta(track, server, pic);
+      function meting() { return metingMeta(track, server, pic); }
+
+      function sameOrigin() {
+        var api = '/api/url?server=' + encodeURIComponent(server) + '&id=' + encodeURIComponent(track.id) + '&br=' + encodeURIComponent(br);
+        return withTimeout(
+          fetch(api, { mode: 'cors', cache: 'no-store' }).then(function (r) {
+            if (!r.ok) throw new Error('HTTP ' + r.status);
+            return r.text();
+          }), TIMEOUT
+        ).then(function (text) {
+          var d = unwrap(text);
+          if (!d || !d.url) throw new Error('同源未解析到直链');
+          return { url: urlAsHttps(d.url), pic: pic, lrc: track.lrc || '', br: d.br };
+        });
       }
 
-      var api = '/api/url?server=' + encodeURIComponent(server) + '&id=' + encodeURIComponent(track.id) + '&br=' + encodeURIComponent(br);
-      return withTimeout(
-        fetch(api, { mode: 'cors', cache: 'no-store' }).then(function (r) {
-          if (!r.ok) throw new Error('HTTP ' + r.status);
-          return r.text();
-        }), TIMEOUT
-      ).then(function (text) {
-        var d = unwrap(text);
-        if (!d || !d.url) throw new Error('同源未解析到直链');
-        return { url: d.url, pic: pic, lrc: track.lrc || '', br: d.br };
-      }).catch(function () { return legacy(); });
+      // Worker 主源：直接带音质参数拿直链
+      if (wb) {
+        return withTimeout(
+          fetchText(wb + '/?a=url&server=' + encodeURIComponent(server) +
+            '&id=' + encodeURIComponent(track.id) + '&br=' + encodeURIComponent(br)), TIMEOUT
+        ).then(function (text) {
+          var d = unwrap(text);
+          if (!d || !d.url) throw new Error(d && d.error || 'Worker 无直链');
+          return { url: urlAsHttps(d.url), pic: pic || (track.pic || ''), lrc: d.lrc || track.lrc || '', br: d.br };
+        }).catch(function () { return sameOrigin().catch(meting); });
+      }
+      return sameOrigin().catch(meting);
     },
 
     /* 歌词文本：no-store 避免缓存住空响应；直取 Meting，不经过 Worker 网关 */
