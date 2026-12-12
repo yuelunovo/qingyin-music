@@ -137,6 +137,26 @@
       });
   }
 
+  /* 兜底解析：直接请求 Meting 的 type=song */
+  function metingMeta(track, server, pic) {
+    var url = METING[0] + '?server=' + server + '&type=song&id=' + encodeURIComponent(track.id);
+    return fetchText(url).then(function (text) {
+      var data = unwrap(text);
+      if (!data || data.error) throw new Error(data && data.error || '无可用音源');
+      var item = Array.isArray(data) ? data[0] : data;
+      if (!item || !item.url) throw new Error('该歌曲暂无可用音源');
+      return {
+        url: urlAsHttps(item.url),
+        pic: item.pic ? urlAsHttps(item.pic) : pic,
+        lrc: item.lrc ? urlAsHttps(item.lrc) : ''
+      };
+    });
+  }
+
+  function urlAsHttps(u) {
+    return String(u || '').replace(/^http:\/\//, 'https://');
+  }
+
   var Source = {
     /* 关键词搜索，主源 Worker 网关，失败回退 QQ/酷狗 JSONP。page 从 1 开始。 */
     search: function (keyword, page, limit) {
@@ -151,8 +171,11 @@
         return withTimeout(fetchText(workerBase() + '/?a=search&q=' + q), TIMEOUT)
           .then(function (text) {
             var d = unwrap(text);
-            if (!d || !d.tracks) throw new Error('bad response');
-            return d.tracks.filter(function (t) { return t && t.n; });
+            if (!d || !Array.isArray(d.tracks)) throw new Error('bad response');
+            var tracks = d.tracks.filter(function (t) { return t && t.n; });
+            // Worker 网关异常时返回空数组，此时必须回退 JSONP，不能当作"无结果"
+            if (!tracks.length) throw new Error('empty tracks');
+            return tracks;
           })
           .catch(function () { return searchFallback(q, page, limit); });
       }
@@ -165,29 +188,21 @@
       var wb = workerBase();
       var pic = track.pic ? String(track.pic).replace(/^http:\/\//, 'https://') : '';
 
-      // 网易云曲目 + Worker：直接解析数字 ID
-      if (wb && server === 'netease') {
-        return withTimeout(fetchText(wb + '/?a=url&id=' + encodeURIComponent(track.id)), TIMEOUT)
-          .then(function (text) {
-            var d = unwrap(text);
-            if (!d || !d.url) throw new Error(d && d.error || '该歌曲无可用直链（可能需 VIP）');
-            return { url: d.url, pic: pic, lrc: track.lrc || '' };
-          });
+      // Worker 音源网关：三种来源统一由服务端解析直链，失败再回退 Meting
+      if (wb) {
+        return withTimeout(
+          fetchText(wb + '/?a=url&server=' + encodeURIComponent(server) + '&id=' + encodeURIComponent(track.id)),
+          TIMEOUT
+        ).then(function (text) {
+          var d = unwrap(text);
+          if (!d || !d.url) throw new Error(d && d.error || '该歌曲无可用直链（可能需 VIP）');
+          return { url: d.url, pic: pic || (track.pic || ''), lrc: track.lrc || '' };
+        }).catch(function () {
+          return metingMeta(track, server, pic);
+        });
       }
 
-      // 回退：Meting type=song（QQ 音乐 mid）
-      var url = METING[0] + '?server=' + server + '&type=song&id=' + encodeURIComponent(track.id);
-      return fetchText(url).then(function (text) {
-        var data = unwrap(text);
-        if (!data || data.error) throw new Error(data && data.error || '无可用音源');
-        var item = Array.isArray(data) ? data[0] : data;
-        if (!item || !item.url) throw new Error('该歌曲暂无可用音源');
-        return {
-          url: String(item.url).replace(/^http:\/\//, 'https://'),
-          pic: item.pic ? String(item.pic).replace(/^http:\/\//, 'https://') : pic,
-          lrc: item.lrc ? String(item.lrc).replace(/^http:\/\//, 'https://') : ''
-        };
-      });
+      return metingMeta(track, server, pic);
     },
 
     /* 歌词文本 */

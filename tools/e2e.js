@@ -25,7 +25,7 @@ async function waitEndpoint() {
 (async () => {
   const chrome = spawn(CHROME, [
     '--headless=new', '--disable-gpu', '--no-first-run', '--no-default-browser-check',
-    '--no-proxy-server', '--autoplay-policy=no-user-gesture-required',
+    '--proxy-server=http://127.0.0.1:65222', '--proxy-bypass-list=<-loopback>', '--autoplay-policy=no-user-gesture-required',
     `--remote-debugging-port=${PORT}`,
     `--user-data-dir=${path.join(OUT, 'chrome-profile-' + Date.now())}`,
     '--window-size=1440,900', 'about:blank'

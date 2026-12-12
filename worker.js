@@ -1,15 +1,19 @@
 /**
  * 轻音 · Cloudflare Worker（音源网关）
  *
- * 三个能力（全部服务端发起，无 CORS / 混合内容问题）：
- *  ?a=search&q=<关键词>          全网搜索（网易云），返回统一曲目数组
- *  ?a=url&id=<网易云ID>          解析播放直链（VIP/无版权返回 404）
- *  ?a=proxy&url=<直链>           代理音频流，供 HTTPS 页面缓存
+ * 为什么这样设计：
+ *  网易云官方 API 会识别 Cloudflare 出口 IP 并返回混淆串（反爬），
+ *  因此服务端搜索改用 QQ 音乐公开接口；直链通过 Meting 获取 QQ CDN
+ *  的 302 地址并转成 HTTPS，避免浏览器混合内容拦截。
  *
- * 兼容旧参数：?server=&type=url&id=  -> 等同于 a=url
- *              ?url=<直链>            -> 等同于 a=proxy
+ * 接口：
+ *  ?a=search&q=<关键词>            全网搜索，返回统一曲目数组
+ *  ?a=url&id=<QQ音乐mid>&server=tencent   解析播放直链
+ *  ?url=<直链>                    代理音频流，供 HTTPS 页面缓存
  *
- * 部署：Workers & Pages → 你的 Worker → Edit Code → 全选删除 → 粘贴 → Deploy
+ * 兼容旧参数：?type=url&id=  => a=url；?a=proxy&url= => 音频代理
+ *
+ * 部署：wrangler deploy worker.js --name qingyin-cache --compatibility-date 2026-12-08
  */
 
 var CORS = {
@@ -20,51 +24,89 @@ var CORS = {
   'Cache-Control': 'public, max-age=600'
 };
 
+var UA = {
+  'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/120.0 Safari/537.36',
+  'Referer': 'https://y.qq.com/'
+};
+
+var METING = 'https://api.injahow.cn/meting/';
+
 function json(body, status) {
   var h = Object.assign({}, CORS, { 'Content-Type': 'application/json; charset=utf-8' });
   return new Response(JSON.stringify(body), { status: status || 200, headers: h });
 }
 
-var UA = { 'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64)', 'Referer': 'https://music.163.com/' };
+function strip(s) {
+  return String(s == null ? '' : s).replace(/<[^>]*>/g, '').trim();
+}
 
-/* ---------- 搜索 ---------- */
-async function search(q) {
-  var u = 'https://music.163.com/api/search/get/web?s=' + encodeURIComponent(q) +
-          '&type=1&offset=0&limit=30';
+/* ---------- 搜索：QQ 音乐公开接口 ---------- */
+async function search(q, page) {
+  var u = 'https://c.y.qq.com/soso/fcgi-bin/client_search_cp?p=' + (page || 1) +
+          '&n=30&w=' + encodeURIComponent(q) + '&format=json';
   var r = await fetch(u, { headers: UA });
   var d = await r.json();
-  var songs = (d && d.result && d.result.songs) || [];
-  var mapped = songs.map(function (s) {
+  var list = (d && d.data && d.data.song && d.data.song.list) || [];
+  return list.map(function (s) {
+    var mid = s.songmid || '';
+    var singers = Array.isArray(s.singer)
+      ? s.singer.map(function (x) { return x.name; }).join(' / ')
+      : (s.singer || '');
+    var pay = s.pay || {};
     return {
-      id: String(s.id),
-      n: s.name,
-      a: (s.artists || []).map(function (x) { return x.name; }).join(' / '),
-      al: s.album ? s.album.name : '',
-      d: Math.round((s.duration || 0) / 1000),
-      pic: s.album ? s.album.picUrl || s.album.pic : '',
-      s: 'netease',
-      fee: s.fee
+      id: mid,
+      n: strip(s.songname || s.title),
+      a: strip(singers),
+      al: strip(s.albumname),
+      d: Math.round(Number(s.interval) || 0),
+      pic: s.albummid
+        ? 'https://y.qq.com/music/photo_new/T002R300x300M000' + s.albummid + '.jpg'
+        : '',
+      s: 'tencent',
+      // payplay>0 表示付费才能播，前端排到后面并标注
+      fee: (Number(pay.payplay) > 0 || Number(s.isonly) > 0) ? 1 : 0
     };
-  });
-  // fee=1 是 VIP 专享，免费接口拿不到直链；标记为不可播但不删除，
-  // 前端会把它排到后面并标注，保证用户优先看到能播的版本。
-  return mapped;
+  }).filter(function (t) { return t.id && t.n; });
 }
 
-/* ---------- 直链解析 ---------- */
-async function resolve(id) {
-  var r = await fetch('https://music.163.com/api/song/enhance/player/url', {
-    method: 'POST',
-    headers: Object.assign({}, UA, { 'Content-Type': 'application/x-www-form-urlencoded' }),
-    body: 'ids=%5B' + encodeURIComponent(id) + '%5D&br=128000&csrf_token='
-  });
-  var d = await r.json();
-  var item = d && d.data && d.data[0];
-  if (!item || !item.url) return null;
-  return String(item.url).replace(/^http:\/\//, 'https://');
+/* ---------- 直链：Meting 302 -> QQ CDN，转 HTTPS ---------- */
+async function resolve(id, server) {
+  server = server || 'tencent';
+  if (!id) return null;
+
+  // 网易云数字 ID 保留旧通道（部分场景可用）
+  if (server === 'netease' && /^\d+$/.test(id)) {
+    try {
+      var nr = await fetch('https://music.163.com/api/song/enhance/player/url', {
+        method: 'POST',
+        headers: Object.assign({}, UA, { 'Content-Type': 'application/x-www-form-urlencoded' }),
+        body: 'ids=%5B' + id + '%5D&br=128000&csrf_token='
+      });
+      var nd = await nr.json();
+      var item = nd && nd.data && nd.data[0];
+      if (item && item.url) return String(item.url).replace(/^http:\/\//, 'https://');
+    } catch (e) { /* 落到 Meting */ }
+  }
+
+  // Meting 的 type=url 返回 302 到 CDN；manual 模式拿 Location，不下载音频体
+  var murl = METING + '?server=' + encodeURIComponent(server) +
+             '&type=url&id=' + encodeURIComponent(id);
+  var r;
+  try {
+    r = await fetch(murl, { headers: UA, redirect: 'manual' });
+    var loc = r.headers.get('Location');
+    if (loc) return String(loc).replace(/^http:\/\//, 'https://');
+    // 某些情况下 Cloudflare 会隐藏手工重定向的 Location，用最终 URL 兜底
+    if (r.url && r.url !== murl && /^https?:\/\//.test(r.url)) {
+      return String(r.url).replace(/^http:\/\//, 'https://');
+    }
+    var ct = r.headers.get('Content-Type') || '';
+    if (/audio|mpeg|octet-stream/i.test(ct)) return murl;
+  } catch (e) { /* 下面统一返回 null */ }
+  return null;
 }
 
-/* ---------- 音频代理 ---------- */
+/* ---------- 音频代理：缓存下载走这里，规避混合内容 ---------- */
 async function proxy(request, target) {
   var headers = new Headers();
   var range = request.headers.get('Range');
@@ -77,7 +119,11 @@ async function proxy(request, target) {
       var v = upstream.headers.get(h);
       if (v) out.set(h, v);
     });
-    return new Response(upstream.body, { status: upstream.status, statusText: upstream.statusText, headers: out });
+    return new Response(upstream.body, {
+      status: upstream.status,
+      statusText: upstream.statusText,
+      headers: out
+    });
   } catch (e) {
     return new Response('Upstream error: ' + (e && e.message), { status: 502, headers: CORS });
   }
@@ -98,28 +144,36 @@ export default {
     if (action === 'search') {
       var kw = (q.get('q') || '').trim();
       if (!kw) return json({ error: 'Missing q' }, 400);
-      try { return json({ tracks: await search(kw) }); }
-      catch (e) { return json({ error: String(e && e.message || e) }, 502); }
+      try {
+        var page = Math.max(1, parseInt(q.get('p') || '1', 10) || 1);
+        return json({ tracks: await search(kw, page) });
+      } catch (e) { return json({ error: String(e && e.message || e), tracks: [] }, 502); }
     }
 
     if (action === 'url') {
       var id = q.get('id');
       if (!id) return json({ error: 'Missing id' }, 400);
+      var server = q.get('server') || 'tencent';
       try {
-        var real = await resolve(id);
-        if (!real) return json({ error: '该歌曲无可用直链（VIP / 无版权）', id: id }, 404);
-        if (q.get('redirect') === '1') return new Response(null, { status: 302, headers: { Location: real } });
+        var real = await resolve(id, server);
+        if (!real) return json({ error: '该歌曲无可用直链（可能需 VIP / 版权限制）', id: id }, 404);
+        if (q.get('redirect') === '1') {
+          return new Response(null, { status: 302, headers: { Location: real } });
+        }
         return json({ url: real, id: id });
       } catch (e) { return json({ error: String(e && e.message || e) }, 502); }
     }
 
-    if (action === 'proxy') {
+    if (action === 'proxy' || q.get('url')) {
       var target = q.get('url') || q.get('u');
       if (!target) return new Response('Missing url', { status: 400, headers: CORS });
       try { new URL(target); } catch (e) { return new Response('Invalid url', { status: 400, headers: CORS }); }
       return proxy(request, target);
     }
 
-    return new Response('轻音音源网关 · 参数: a=search|url|proxy', { status: 200, headers: Object.assign({}, CORS, { 'Content-Type': 'text/plain; charset=utf-8' }) });
+    return new Response('轻音音源网关 · 参数: a=search|url|proxy', {
+      status: 200,
+      headers: Object.assign({}, CORS, { 'Content-Type': 'text/plain; charset=utf-8' })
+    });
   }
 };
