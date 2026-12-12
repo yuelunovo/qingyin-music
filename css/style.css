@@ -210,7 +210,10 @@ svg{width:20px;height:20px;fill:none;stroke:currentColor;stroke-width:1.8;stroke
 .play-btn svg{width:18px;height:18px}
 .p-progress{display:flex;align-items:center;gap:10px;width:100%;max-width:520px}
 .time{font-size:10px;color:var(--faint);font-variant-numeric:tabular-nums;min-width:31px;text-align:center}
-input[type=range]{-webkit-appearance:none;appearance:none;height:4px;border-radius:4px;background:rgba(255,255,255,.13);outline:none;cursor:pointer}
+/* --fill 表示已播放 / 当前音量的百分比，左侧填充为绿色 */
+input[type=range]{-webkit-appearance:none;appearance:none;height:4px;border-radius:4px;outline:none;cursor:pointer;
+  background:linear-gradient(to right,var(--accent) 0%,var(--accent) var(--fill,0%),rgba(255,255,255,.13) var(--fill,0%),rgba(255,255,255,.13) 100%)}
+input[type=range].dragging::-webkit-slider-thumb,input[type=range].dragging::-moz-range-thumb{opacity:1}
 input[type=range]::-webkit-slider-thumb{-webkit-appearance:none;width:11px;height:11px;border-radius:50%;background:var(--accent);opacity:0;transition:opacity .15s}
 input[type=range]:hover::-webkit-slider-thumb,input[type=range]:focus-visible::-webkit-slider-thumb{opacity:1}
 input[type=range]::-moz-range-thumb{width:11px;height:11px;border:0;border-radius:50%;background:var(--accent)}

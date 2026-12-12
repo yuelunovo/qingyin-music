@@ -27,6 +27,12 @@
   function save(key, value) {
     try { localStorage.setItem(key, JSON.stringify(value)); } catch (e) {}
   }
+  /* 同步 range 的绿色填充比例：--fill 驱动背景渐变 */
+  function setFill(el, pct) {
+    if (!el) return;
+    var v = Math.max(0, Math.min(100, Number(pct) || 0));
+    el.style.setProperty('--fill', v + '%');
+  }
 
   var S = {
     view: 'discover', library: [], charts: {}, lastList: [], query: '',
@@ -424,10 +430,17 @@
     $('#btnPlay').innerHTML = '<svg><use href="#i-play"/></svg>';
     $('#btnPlay').setAttribute('aria-label', '播放');
   });
-  audio.addEventListener('loadedmetadata', function () { $('#timeDur').textContent = fmt(audio.duration); });
+  audio.addEventListener('loadedmetadata', function () {
+    $('#timeDur').textContent = fmt(audio.duration);
+    $('#seek').value = 0;
+    setFill($('#seek'), 0);
+    $('#timeCur').textContent = '0:00';
+  });
   audio.addEventListener('timeupdate', function () {
     if (audio.duration) {
-      $('#seek').value = Math.round(audio.currentTime / audio.duration * 1000);
+      var ratio = audio.currentTime / audio.duration;
+      $('#seek').value = Math.round(ratio * 1000);
+      setFill($('#seek'), ratio * 100);
       $('#timeCur').textContent = fmt(audio.currentTime);
     }
     updateLyric();
@@ -622,16 +635,20 @@
     };
     $('#seek').addEventListener('input', function (e) {
       if (!audio.duration) return;
-      audio.currentTime = e.target.value / 1000 * audio.duration;
+      var pct = Number(e.target.value) / 10;
+      setFill(e.target, pct);
+      audio.currentTime = pct / 100 * audio.duration;
     });
     $('#volume').addEventListener('input', function (e) {
       audio.volume = Number(e.target.value) / 100;
+      setFill(e.target, audio.volume * 100);
       save('qy.volume', audio.volume);
       $('#btnMute use').setAttribute('href', audio.volume === 0 ? '#i-mute' : '#i-volume');
     });
     $('#btnMute').onclick = function () {
       audio.volume = audio.volume ? 0 : (Number($('#volume').value) / 100 || 0.8);
       $('#volume').value = Math.round(audio.volume * 100);
+      setFill($('#volume'), audio.volume * 100);
       $('#btnMute use').setAttribute('href', audio.volume ? '#i-volume' : '#i-mute');
     };
     $('#pFav').onclick = function () { if (S.current) toggleFav(S.current); };
@@ -665,6 +682,8 @@
   function init() {
     audio.volume = load('qy.volume', 0.8);
     $('#volume').value = Math.round(audio.volume * 100);
+    setFill($('#volume'), audio.volume * 100);
+    setFill($('#seek'), 0);
     $('#btnShuffle').classList.toggle('on', S.shuffle);
     $('#btnRepeat').classList.toggle('on', S.repeat !== 'all');
     $('#btnRepeat use').setAttribute('href', S.repeat === 'one' ? '#i-one' : '#i-repeat');
