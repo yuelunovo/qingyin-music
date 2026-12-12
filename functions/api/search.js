@@ -39,17 +39,18 @@ export async function onRequestGet(context) {
     var songs = (d && d.result && d.result.songs) || [];
     var total = (d && d.result && (d.result.songCount || d.result.total)) || songs.length;
     var tracks = songs.map(function (s) {
-      var artists = Array.isArray(s.artists) ? s.artists : [];
-      var artist = artists.map(function (a) { return strip(a.name); }).filter(Boolean).join(' / ');
-      var album = s.album || {};
+      // cloudsearch/pc 用 ar/al/dt；老 search/get/web 用 artists/album/duration，两者都兼容
+      var artists = Array.isArray(s.ar) ? s.ar : (Array.isArray(s.artists) ? s.artists : []);
+      var artist = artists.map(function (a) { return strip(a && a.name); }).filter(Boolean).join(' / ');
+      var album = s.al || s.album || {};
       return {
         id: String(s.id),
         n: strip(s.name),
         a: artist,
         al: strip(album.name),
-        d: Math.round((Number(s.duration) || 0) / 1000),
+        d: Math.round((Number(s.dt != null ? s.dt : s.duration) || 0) / 1000),
         s: 'netease',
-        pic: strip(album.picUrl),
+        pic: strip(album.picUrl).replace(/^http:\/\//, 'https://'),
         t: []
       };
     }).filter(function (t) { return t.id && t.n; });
