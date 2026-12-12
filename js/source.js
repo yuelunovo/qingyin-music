@@ -76,6 +76,7 @@
       al: strip(d.albumname),
       d: Math.round(Number(d.interval) || 0),
       s: 'tencent',
+      albummid: strip(d.albummid),
       t: []
     };
   }

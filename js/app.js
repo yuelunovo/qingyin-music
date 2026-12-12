@@ -56,13 +56,33 @@
     });
   }
 
+  /* 同源封面地址：直连官方接口，绕开 Meting 的每日限额。
+     netease 用歌曲 id 查官方详情拿 album.picUrl；tencent 用专辑 mid 拼官方图片直链。 */
+  function coverApi(track) {
+    if (!track || !track.id) return '';
+    var s = track.s || 'tencent';
+    if (s === 'netease' && /^\d+$/.test(String(track.id))) {
+      return '/api/pic?server=netease&id=' + encodeURIComponent(track.id);
+    }
+    if (s !== 'kugou') {
+      var mid = track.albummid || '';
+      if (!mid && track.pic) {
+        var m = String(track.pic).match(/T002R300x300M000([A-Za-z0-9]+)\.jpg/i);
+        if (m) mid = m[1];
+      }
+      if (mid) return '/api/pic?server=tencent&id=' + encodeURIComponent(mid);
+    }
+    return '';
+  }
+
   function coverUrl(track) {
     if (!track) return '';
     var key = (track.s || 'tencent') + ':' + track.id;
     if (S.coverUrls[key]) return S.coverUrls[key];
-    var url = '';
-    if (S.metaCache[key] && S.metaCache[key].pic) url = S.metaCache[key].pic;
-    if (track.pic) url = track.pic;
+    var url = coverApi(track);
+    // 第三方 Meting 封面有每日限额，不再作为首选；只保留非 Meting 的旧链接作兜底
+    if (!url && S.metaCache[key] && S.metaCache[key].pic && !/injahow|meting/i.test(S.metaCache[key].pic)) url = S.metaCache[key].pic;
+    if (!url && track.pic && !/injahow|meting/i.test(track.pic)) url = track.pic;
     if (url) {
       S.coverUrls[key] = url;
       CacheDB.get('covers', key).then(function (row) {

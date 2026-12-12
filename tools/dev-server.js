@@ -36,6 +36,27 @@ http.createServer(async (req, res) => {
     res.end(text);
     return;
   }
+  if (url.pathname === '/api/pic') {
+    const server = (url.searchParams.get('server') || 'tencent').toLowerCase();
+    const id = (url.searchParams.get('id') || '').trim();
+    let imageUrl = '';
+    try {
+      if (server === 'netease' && /^\d+$/.test(id)) {
+        const r = await fetch('https://music.163.com/api/song/detail?ids=%5B' + id + '%5D',
+          { headers: { 'User-Agent': UA, 'Referer': 'https://music.163.com/' } });
+        const d = await r.json();
+        imageUrl = (d && d.songs && d.songs[0] && d.songs[0].album && d.songs[0].album.picUrl) || '';
+      } else if (server === 'tencent' && /^[A-Za-z0-9]+$/.test(id)) {
+        imageUrl = 'https://y.qq.com/music/photo_new/T002R300x300M000' + id + '.jpg';
+      }
+      if (!imageUrl) { res.writeHead(404); res.end(); return; }
+      const img = await fetch(imageUrl, { headers: { 'User-Agent': UA, 'Referer': server === 'netease' ? 'https://music.163.com/' : 'https://y.qq.com/' } });
+      const buf = Buffer.from(await img.arrayBuffer());
+      res.writeHead(img.ok ? 200 : 404, { 'Content-Type': img.headers.get('content-type') || 'image/jpeg' });
+      res.end(img.ok ? buf : '');
+    } catch (e) { res.writeHead(404); res.end(); }
+    return;
+  }
   const rel = url.pathname === '/' ? '/index.html' : url.pathname.split('?')[0];
   const file = path.join(ROOT, decodeURIComponent(rel));
   if (!file.startsWith(ROOT)) { res.writeHead(403); res.end(); return; }
