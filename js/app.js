@@ -107,8 +107,7 @@
           '<span class="hero-kicker">Free · No Login · Hi-Fi</span>' +
           '<h1>好音乐，不该有门槛。</h1>' +
           '<p>免费、免登录、高音质。全网曲库统一搜索，热门与小众一视同仁；搜过、听过的歌会留在本地，断网照样能找、能听。</p>' +
-          '<div class="hero-cta"><button class="btn" id="heroSearch"><svg><use href="#i-search"/></svg>搜全网歌曲</button>' +
-          '<button class="btn ghost" id="heroNiche">试试 Mili 的 SAIKAI</button></div>' +
+          '<div class="hero-cta"><button class="btn" id="heroSearch"><svg><use href="#i-search"/></svg>搜全网歌曲</button></div>' +
         '</div>' +
         '<div class="hero-side">' +
           '<div class="stat"><b>∞</b><span>全网曲库</span></div>' +
@@ -126,7 +125,6 @@
         '</p></div>';
 
     $('#heroSearch').onclick = function () { $('#searchInput').focus(); setView('search'); };
-    $('#heroNiche').onclick = function () { $('#searchInput').value = 'SAIKAI'; setView('search'); doSearch('SAIKAI'); };
     var goto = $('[data-goto="recent"]');
     if (goto) goto.onclick = function () { setView('recent'); };
     bindList(v);
@@ -239,14 +237,7 @@
     var v = $('#view');
     if (!q) {
       v.innerHTML = '<div class="section"><div class="section-head"><h2>搜索<small>全网曲库</small></h2></div>' +
-        '<p style="color:var(--muted);font-size:12px;margin:0 0 18px">输入歌名或歌手，全网实时搜索。热门与小众一视同仁；搜过的词会留下缓存，断网也能找。</p>' +
-        '<div class="card-grid">' + ['Mili', 'ヨルシカ', 'Kikuo', 'Ado', 'Reol', 'SAIKAI'].map(function (k, i) {
-          return '<button class="card" data-hot="' + esc(k) + '"><div class="card-art g' + i + '"><svg><use href="#i-search"/></svg></div>' +
-            '<div class="card-title">' + esc(k) + '</div><div class="card-sub">试试这些</div></button>';
-        }).join('') + '</div></div>';
-      $$('[data-hot]', v).forEach(function (b) {
-        b.onclick = function () { $('#searchInput').value = b.dataset.hot; doSearch(b.dataset.hot); };
-      });
+        '<p style="color:var(--muted);font-size:12px;margin:0">输入歌名或歌手，全网实时搜索。热门与小众一视同仁；搜过的词会留下缓存，断网也能找。</p></div>';
       return;
     }
     S.lastList = S.results.slice();
