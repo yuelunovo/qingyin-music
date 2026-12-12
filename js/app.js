@@ -760,11 +760,6 @@
   function setLyricHTML(html) {
     each(['#lyricBody', '#imLyricBody'], function (el) { el.innerHTML = html; });
   }
-  /* 制作人员名单：LRC 首尾大量"作词/作曲/编曲/混音…"不是唱的词，占着时间戳
-     会让面板一开头就高亮"制作人"、结尾停在"封面设计"，且把歌词跨度撑大导致对齐错乱。
-     这些行统一定位为元数据，从展示与对齐中剔除。 */
-  var LRC_META = /^(作词|作曲|编曲|制作人|监制|策划|统筹|出品|发行|出品人|音乐总监|制作统筹|录音|录音师|录音棚|混音|混音师|混音工程师|母带|母带工程师|和声|和音|和声编写|和音编写|和声设计|和音编写及演唱|吉他|贝斯|鼓|弦乐|弦乐编写|键盘|钢琴|音频编辑|音频剪辑|人声|人声编辑|人声处理|人声\&音频剪辑|剪辑|编辑|工程|工程师|封面|封面设计|设计|美术|视觉|摄影|文案|OP|SP|原唱|翻唱|词|曲|编曲人|制作|后期|调音|Programme|Program|Vocal|Mix|Mastering|Composer|Lyricist|Arranger|Producer|Engineer|Designer)[^:：]{0,12}[:：]/i;
-
   function parseLRC(text) {
     var out = [];
     String(text || '').split(/\r?\n/).forEach(function (line) {
@@ -774,7 +769,7 @@
       while ((m = re.exec(line)) !== null) stamps.push(Number(m[1]) * 60 + Number(m[2]));
       if (!stamps.length) return;
       var content = line.replace(re, '').trim();
-      if (!content || LRC_META.test(content)) return;
+      if (!content) return;
       stamps.forEach(function (t) { out.push({ t: t, text: content }); });
     });
     return out.sort(function (a, b) { return a.t - b.t; });

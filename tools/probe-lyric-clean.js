@@ -47,10 +47,9 @@ const SITE = process.env.SITE || 'http://127.0.0.1:8131/';
   R.errs = errs.length;
   console.log(JSON.stringify(R,null,2));
 
-  // 判定：无制作名单行、首句不是制作人、offset 可校准
-  const pass = R.diag.lines>0 && R.diag.metaCount===0 &&
-    !/^(作词|作曲|编曲|制作人)/.test(R.diag.first3[0]||'') &&
+  // 判定：制作名单行保留（用户要求不过滤）、offset 可校准
+  const pass = R.diag.lines>0 && R.diag.metaCount>0 &&
     R.offsetAfterPlus==='+2s' && errs.length===0;
-  console.log('[结论]',pass?'✅ PASS 制作名单已过滤/对齐修复/校准可用':'CHECK');
+  console.log('[结论]',pass?'✅ PASS 制作名单保留(不过滤)/校准可用':'CHECK');
   ws.close();chrome.kill('SIGKILL');process.exit(pass?0:1);
 })().catch(e=>{console.error(e.stack);process.exit(2);});
