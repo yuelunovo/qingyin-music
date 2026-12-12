@@ -18,33 +18,43 @@ function levelChain(br) {
 var LEVEL_BR = { standard: 128000, higher: 320000, exhigh: 320000, lossless: 999000 };
 
 async function neteaseUrl(id, br) {
-  // 使用 v1 端点（/api/song/enhance/player/url/v1），歌词/封面同源接口同域可达，
-  // 老端点 /player/url 在部分 EdgeOne 出口 IP 被风控，v1 更稳。
-  // 按所选音质优先，失败逐级降级，保证能播。
+  // 关键：网易云对 GET 直链端点在数据中心出口返回 404/504，且 v1 在无 Cookie 时
+  // 常返回 code:404 url:null。实测 POST 老端点 (/api/song/enhance/player/url)
+  // 带 csrf_token 在 EdgeOne / Cloudflare 出口均能拿到真实直链。
+  // 按所选音质 br 逐级降级，取第一个真正有 url 的结果。
   var levels = levelChain(br);
+  var brs = levels.map(function (lv) { return LEVEL_BR[lv] || 128000; });
   for (var attempt = 0; attempt < 2; attempt++) {
-    for (var i = 0; i < levels.length; i++) {
+    for (var i = 0; i < brs.length; i++) {
       try {
-        var u = 'https://music.163.com/api/song/enhance/player/url/v1?ids=%5B' +
-          encodeURIComponent(id) + '%5D&level=' + levels[i] + '&encodeType=mp3';
-        var r = await fetch(u, { headers: { 'User-Agent': UA, 'Referer': 'https://music.163.com/' } });
+        var r = await fetch('https://music.163.com/api/song/enhance/player/url', {
+          method: 'POST',
+          headers: {
+            'User-Agent': UA,
+            'Referer': 'https://music.163.com/',
+            'Content-Type': 'application/x-www-form-urlencoded'
+          },
+          body: 'ids=%5B' + encodeURIComponent(id) + '%5D&br=' + brs[i] + '&csrf_token='
+        });
         var d = await r.json();
         var item = d && d.data && d.data[0];
         if (item && item.url) {
-          return { url: safe(item.url), br: item.br || LEVEL_BR[levels[i]] || 0 };
+          return { url: safe(item.url), br: item.br || brs[i] };
         }
       } catch (e) { /* 换下一档/下一次重试 */ }
     }
   }
-  // 最后兜底：老端点（部分环境 v1 不可用）
-  try {
-    var old = 'https://music.163.com/api/song/enhance/player/url?ids=%5B' +
-      encodeURIComponent(id) + '%5D&br=320000';
-    var rr = await fetch(old, { headers: { 'User-Agent': UA, 'Referer': 'https://music.163.com/' } });
-    var dd = await rr.json();
-    var it = dd && dd.data && dd.data[0];
-    if (it && it.url) return { url: safe(it.url), br: it.br || 320000 };
-  } catch (e) {}
+  // 兜底：v1 端点（GET，部分 id 可用）
+  for (var j = 0; j < levels.length; j++) {
+    try {
+      var u = 'https://music.163.com/api/song/enhance/player/url/v1?ids=%5B' +
+        encodeURIComponent(id) + '%5D&level=' + levels[j] + '&encodeType=mp3';
+      var rr = await fetch(u, { headers: { 'User-Agent': UA, 'Referer': 'https://music.163.com/' } });
+      var dd = await rr.json();
+      var it = dd && dd.data && dd.data[0];
+      if (it && it.url) return { url: safe(it.url), br: it.br || LEVEL_BR[levels[j]] || 0 };
+    } catch (e) {}
+  }
   return null;
 }
 

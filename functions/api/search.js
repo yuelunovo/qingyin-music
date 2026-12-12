@@ -23,8 +23,10 @@ export async function onRequestGet(context) {
   if (!q) return new Response(JSON.stringify({ tracks: [], total: 0 }), { headers: HEADERS });
 
   var offset = (page - 1) * n;
-  // 网易云搜索：type=1 单曲，limit 最大 100
-  var api = 'https://music.163.com/api/search/get/web?s=' +
+  // 网易云搜索：必须用 /api/cloudsearch/pc。
+  // /api/search/get/web 会对 EdgeOne 等数据中心出口 IP 返回 AES 加密串（反爬），
+  // 导致 songs 解析为空；cloudsearch/pc 对同样出口返回明文，且可避开付费试听版排在首位。
+  var api = 'https://music.163.com/api/cloudsearch/pc?s=' +
     encodeURIComponent(q) + '&type=1&offset=' + offset + '&limit=' + n;
 
   try {
@@ -32,8 +34,10 @@ export async function onRequestGet(context) {
       headers: { 'User-Agent': UA, 'Referer': 'https://music.163.com/' }
     });
     var d = await r.json();
+    // result 若是字符串说明命中网易云风控加密串，视为失败（前端会回退其它音源）
+    if (d && typeof d.result === 'string') throw new Error('upstream challenge');
     var songs = (d && d.result && d.result.songs) || [];
-    var total = (d && d.result && d.result.songCount) || songs.length;
+    var total = (d && d.result && (d.result.songCount || d.result.total)) || songs.length;
     var tracks = songs.map(function (s) {
       var artists = Array.isArray(s.artists) ? s.artists : [];
       var artist = artists.map(function (a) { return strip(a.name); }).filter(Boolean).join(' / ');
