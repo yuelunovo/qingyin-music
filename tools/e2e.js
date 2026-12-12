@@ -103,6 +103,42 @@ async function waitEndpoint() {
     const shot2 = await send('Page.captureScreenshot', { format: 'png' });
     fs.writeFileSync(path.join(OUT, '02-search.png'), Buffer.from(shot2.data, 'base64'));
 
+    // ---------- 测试 2b：首页热门推荐播放 ----------
+    const step2b = await evaluate(`(async () => {
+      // 回到发现页，点第一张推荐卡
+      document.querySelector('.nav-item[data-view="discover"]')?.click();
+      await new Promise(r => setTimeout(r, 800));
+      const row = document.querySelector('#view .track-row');
+      if (!row) return { error: '无推荐行' };
+      const name = row.querySelector('.t-name')?.textContent.trim();
+      const dataset = { id: row.dataset.id, source: row.dataset.source };
+      row.click();
+      await new Promise(r => setTimeout(r, 9000));
+      const a = document.querySelector('#audio');
+      return {
+        name, dataset,
+        title: document.querySelector('#pTitle').textContent,
+        src: a.src.slice(0, 90),
+        fromNetease: /music\\.126\\.net/.test(a.src),
+        paused: a.paused,
+        currentTime: a.currentTime,
+        duration: a.duration,
+        error: a.error ? a.error.code : null,
+        toast: document.querySelector('#toast').textContent
+      };
+    })()`);
+    console.log('[首页播放]', JSON.stringify(step2b));
+
+    const shot2b = await send('Page.captureScreenshot', { format: 'png' });
+    fs.writeFileSync(path.join(OUT, '02b-discover-play.png'), Buffer.from(shot2b.data, 'base64'));
+
+    // 回到搜索结果页，继续后续测试
+    await evaluate(`(async () => {
+      document.querySelector('.nav-item[data-view="search"]')?.click();
+      await new Promise(r => setTimeout(r, 600));
+      return true;
+    })()`);
+
     // ---------- 测试 3：播放 + 收藏 ----------
     const step3 = await evaluate(`(async () => {
       const row = [...document.querySelectorAll('.track-row')].find(r => /Mili/i.test(r.textContent) && /SAIKAI/i.test(r.textContent));

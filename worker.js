@@ -40,6 +40,18 @@ function strip(s) {
   return String(s == null ? '' : s).replace(/<[^>]*>/g, '').trim();
 }
 
+/* 网易云 CDN 直链的 vuutv 签名里常含 '+'，浏览器会把它当空格导致签名失效；
+   curl 不转换所以看起来正常。必须在服务端编码成 %2B 再交给前端。 */
+function safeAudioUrl(u) {
+  var s = String(u || '').replace(/^http:\/\//, 'https://');
+  try {
+    var p = new URL(s);
+    // 只编码 query 里的裸 '+'（path 里的 + 应保留）
+    p.search = p.search.replace(/\+/g, '%2B');
+    return p.toString();
+  } catch (e) { return s.replace(/\+/g, '%2B'); }
+}
+
 /* ---------- 搜索：QQ 音乐公开接口 ---------- */
 async function search(q, page) {
   var u = 'https://c.y.qq.com/soso/fcgi-bin/client_search_cp?p=' + (page || 1) +
@@ -84,7 +96,7 @@ async function resolve(id, server) {
       });
       var nd = await nr.json();
       var item = nd && nd.data && nd.data[0];
-      if (item && item.url) return String(item.url).replace(/^http:\/\//, 'https://');
+      if (item && item.url) return safeAudioUrl(item.url);
     } catch (e) { /* 落到 Meting */ }
   }
 
@@ -95,10 +107,10 @@ async function resolve(id, server) {
   try {
     r = await fetch(murl, { headers: UA, redirect: 'manual' });
     var loc = r.headers.get('Location');
-    if (loc) return String(loc).replace(/^http:\/\//, 'https://');
+    if (loc) return safeAudioUrl(loc);
     // 某些情况下 Cloudflare 会隐藏手工重定向的 Location，用最终 URL 兜底
     if (r.url && r.url !== murl && /^https?:\/\//.test(r.url)) {
-      return String(r.url).replace(/^http:\/\//, 'https://');
+      return safeAudioUrl(r.url);
     }
     var ct = r.headers.get('Content-Type') || '';
     if (/audio|mpeg|octet-stream/i.test(ct)) return murl;
