@@ -2,6 +2,7 @@
    GET /api/bili?a=search&q=<关键词>&p=<页>      搜索音乐视频，返回统一 tracks
    GET /api/bili?a=url&bvid=<bvid>&cid=<cid>     解析音频直链（服务端拿，带 Referer）
    GET /api/bili?a=audio&url=<音频URL>           代理音频流（带 Referer + Range 透传）
+   GET /api/bili?a=lyric&bvid=<bvid>             抓B站字幕转LRC（有CC字幕时同源歌词）
 
    实测（EdgeOne 数据中心出口）：
    - wbi/search/type 可用；老 search/type 与 view 接口 412 风控
@@ -94,6 +95,37 @@ async function audioUrl(bvid, cid) {
   return null;
 }
 
+/* 抓 B站字幕并转成 LRC。
+   现实：B站字幕列表 x/player/wbi/v2 的 subtitle.subtitles 通常要登录(SESSDATA)
+   才非空，免登录的音乐 MV 几乎都没有字幕轨——抓不到属正常，返回空让上层回退原曲歌词。
+   若某视频确有 CC/AI 字幕，subtitle_url 指向的 JSON 结构为
+   { body: [{ from:秒, to:秒, content:文本, location:2 }] }，这里转成标准 LRC。 */
+async function biliLyric(bvid, cid) {
+  if (!cid) cid = await getCid(bvid);
+  if (!cid) return { ok: false, lrc: '' };
+  var r = await fetch('https://api.bilibili.com/x/player/wbi/v2?bvid=' +
+    encodeURIComponent(bvid) + '&cid=' + encodeURIComponent(cid), { headers: BH });
+  var d = await r.json();
+  var subs = (d && d.data && d.data.subtitle && d.data.subtitle.subtitles) || [];
+  if (!subs.length) return { ok: false, lrc: '' };
+  // 优先中文，其次第一个
+  var pick = subs.filter(function (s) { return /zh|chi/i.test(s.lan || ''); })[0] || subs[0];
+  var u = String(pick.subtitle_url || '');
+  if (/^\/\//.test(u)) u = 'https:' + u;
+  if (!/^https?:\/\//.test(u)) return { ok: false, lrc: '' };
+  var sr = await fetch(u, { headers: BH });
+  var sd = await sr.json();
+  var body = (sd && sd.body) || [];
+  if (!body.length) return { ok: false, lrc: '' };
+  function stamp(sec) {
+    sec = Number(sec) || 0;
+    var mm = Math.floor(sec / 60), ss = sec - mm * 60;
+    return '[' + String(mm).padStart(2, '0') + ':' + ss.toFixed(2).padStart(5, '0') + ']';
+  }
+  var lrc = body.map(function (b) { return stamp(b.from) + strip(b.content || ''); }).join('\n');
+  return { ok: !!lrc, lrc: lrc, lan: pick.lan_doc || pick.lan || '' };
+}
+
 /* 代理音频流：带 B站 Referer，透传 Range，支持拖动进度 */
 async function proxyAudio(request, target) {
   var h = { 'User-Agent': UA, 'Referer': 'https://www.bilibili.com/' };
@@ -134,6 +166,11 @@ export async function onRequestGet(context) {
       var proxy = '/api/bili?a=audio&url=' + encodeURIComponent(au.url) +
         (au.backup ? '&backup=' + encodeURIComponent(au.backup) : '');
       return json({ url: proxy, dur: au.dur, type: au.type, cid: String(cid) });
+    }
+    if (a === 'lyric') {
+      var lbvid = (q.get('bvid') || '').trim();
+      if (!lbvid) return json({ ok: false, lrc: '' }, 400);
+      return json(await biliLyric(lbvid, (q.get('cid') || '').trim()));
     }
     if (a === 'audio') {
       var target = q.get('url') || '';

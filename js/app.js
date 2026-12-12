@@ -46,7 +46,7 @@
     immersiveOpen: false, sleepMin: 0, sleepTimer: null, cachingKey: null,
     quality: load('qy.quality', 'high'), downloading: false,
     srcFailCount: 0, srcFailKey: '', biliPlaying: null,
-    lyricScale: 1, lyricOffset: 0, posterData: null,
+    lyricScale: 1, lyricOffset: 0, posterData: null, lyricFrom: '',
     playStats: load('qy.playstats', { total: 0, days: {} })
   };
   var QUALITY_LABEL = { standard: '标准', high: '高品质', lossless: '无损' };
@@ -444,6 +444,22 @@
     syncProgress();
   }
 
+  /* 自动降级到B站音源时：标注来源并尝试抓B站字幕做同源歌词。
+     与手动 useBiliFull 共用逻辑，避免"热门歌自动用B站音源但歌词来源没更新"。 */
+  function handleAutoBili(track, m) {
+    if (!m || m.from !== 'bilibili' || !m.bvid) return;
+    S.biliPlaying = m;
+    syncLyricSource();
+    Source.biliLyric(m.bvid, m.cid).then(function (blrc) {
+      if (S.current !== track || !S.biliPlaying || S.biliPlaying.bvid !== m.bvid) return;
+      if (blrc) {
+        S.lyricFrom = 'bilibili';
+        applyLyric(blrc);
+        syncLyricSource();
+      }
+    });
+  }
+
   function play(track) {
     if (!track) return;
     stopAudio();
@@ -470,6 +486,7 @@
       setStatus('加载中…');
       meta(track).then(function (m) {
         if (S.current !== track) return;
+        handleAutoBili(track, m);
         audio.src = m.url;
         audio.play().catch(function () {
           updatePlayerMeta();
@@ -483,6 +500,7 @@
     }).catch(function () {
       meta(track).then(function (m) {
         if (S.current !== track) return;
+        handleAutoBili(track, m);
         audio.src = m.url;
         audio.play().catch(function () { toast('播放失败，点击播放重试'); });
       }).catch(function (e) {
@@ -512,6 +530,23 @@
       // 更新封面为 B站视频封面（若有）
       if (m.pic) {
         each(['#pCoverImg', '#imCoverImg'], function (img) { if (img) img.src = m.pic; });
+      }
+      // 有 CC 字幕就用B站同源歌词；没有则沿用原曲歌词并明确标注来源
+      if (m.bvid) {
+        Source.biliLyric(m.bvid, m.cid).then(function (blrc) {
+          if (S.current !== track || !S.biliPlaying || S.biliPlaying.bvid !== m.bvid) return;
+          if (blrc) {
+            S.lyricFrom = 'bilibili';
+            applyLyric(blrc);
+            syncLyricSource();
+            setStatus('B站完整版 · 字幕歌词');
+            toast('已用B站字幕歌词（同源）');
+          } else {
+            S.lyricFrom = 'netease';
+            syncLyricSource();
+            toast('B站视频无字幕歌词，已用原曲歌词（可点校准对齐）');
+          }
+        });
       }
       toast('已切换B站完整版：' + (m.title || track.n).slice(0, 24));
     }).catch(function (e) {
@@ -725,14 +760,22 @@
   function setLyricHTML(html) {
     each(['#lyricBody', '#imLyricBody'], function (el) { el.innerHTML = html; });
   }
+  /* 制作人员名单：LRC 首尾大量"作词/作曲/编曲/混音…"不是唱的词，占着时间戳
+     会让面板一开头就高亮"制作人"、结尾停在"封面设计"，且把歌词跨度撑大导致对齐错乱。
+     这些行统一定位为元数据，从展示与对齐中剔除。 */
+  var LRC_META = /^(作词|作曲|编曲|制作人|监制|策划|统筹|出品|发行|出品人|音乐总监|制作统筹|录音|录音师|录音棚|混音|混音师|混音工程师|母带|母带工程师|和声|和音|和声编写|和音编写|和声设计|和音编写及演唱|吉他|贝斯|鼓|弦乐|弦乐编写|键盘|钢琴|音频编辑|音频剪辑|人声|人声编辑|人声处理|人声\&音频剪辑|剪辑|编辑|工程|工程师|封面|封面设计|设计|美术|视觉|摄影|文案|OP|SP|原唱|翻唱|词|曲|编曲人|制作|后期|调音|Programme|Program|Vocal|Mix|Mastering|Composer|Lyricist|Arranger|Producer|Engineer|Designer)[^:：]{0,12}[:：]/i;
+
   function parseLRC(text) {
     var out = [];
     String(text || '').split(/\r?\n/).forEach(function (line) {
-      var m = line.match(/\[(\d{1,2}):(\d{2}(?:\.\d+)?)\](.*)/);
-      if (!m) return;
-      var time = Number(m[1]) * 60 + Number(m[2]);
-      var content = m[3].trim();
-      if (content) out.push({ t: time, text: content });
+      // 一行可能有多个时间戳：[00:13.47][01:13.47]歌词 → 每个时间戳都生成一条
+      var stamps = [];
+      var re = /\[(\d{1,3}):(\d{2}(?:\.\d+)?)\]/g, m;
+      while ((m = re.exec(line)) !== null) stamps.push(Number(m[1]) * 60 + Number(m[2]));
+      if (!stamps.length) return;
+      var content = line.replace(re, '').trim();
+      if (!content || LRC_META.test(content)) return;
+      stamps.forEach(function (t) { out.push({ t: t, text: content }); });
     });
     return out.sort(function (a, b) { return a.t - b.t; });
   }
@@ -751,10 +794,21 @@
     });
   }
 
+  /* 歌词来源标注：同源=音频来源与歌词来源一致；B站音源无字幕时用原曲歌词，明确告知 */
+  function syncLyricSource() {
+    var sub = '';
+    if (S.lyricFrom === 'bilibili') sub = 'B站字幕 · 同源';
+    else if (S.biliPlaying) sub = (S.current && S.current.a ? S.current.a + ' · ' : '') + '原曲歌词（B站音源无字幕）';
+    else sub = (S.current && S.current.a) || '';
+    var el = $('#lyricSub'); if (el) el.textContent = sub;
+    var im = $('#imArtist'); // 沉浸模式不显示来源，避免与主状态冲突
+  }
+
   function loadLyric(track) {
     var key = (track.s || 'tencent') + ':' + track.id;
     $('#lyricTitle').textContent = track.n;
-    $('#lyricSub').textContent = track.a || '';
+    S.lyricFrom = '';
+    syncLyricSource();
     S.lyrics = []; S.lyricIdx = -1;
     setLyricHTML('<p class="lyric-empty">歌词加载中…</p>');
 
@@ -778,13 +832,14 @@
     });
   }
 
-  /* 歌词对齐层：歌词时间轴(spanned by LRC)与音频实际时长常常不一致
-     （试听片段 45s vs 完整歌词 275s、B站完整版 311s vs 歌词 275s），
-     直接用 audio.currentTime 比歌词原始时间戳就会整体错位。
-     统一映射：audioT ≈ l.t * scale + offset
-       scale  = 音频时长 / 歌词跨度（自动算，限幅 0.4~3，防极端）
-       offset = 用户手动微调秒数（按歌曲持久化）
-     offset 手动校准解决"整体偏移"；scale 自动适配解决"长度不匹配"。 */
+  /* 歌词对齐：同源歌词（同一 id 的官方 LRC）时间轴与音频本来就对齐。
+     之前用 scale=音频时长/歌词末行 做线性拉伸是错的：
+       - 完整曲带尾奏/制作名单 → 歌词末行 << 音频时长 → 歌词被整体拉慢，越到后面越飘；
+       - 30/45s 试听是"从头截取前 N 秒"，不是把整首压缩到 N 秒 → 拉伸会把整首歌词
+         塞进前 N 秒，全面错位。
+     两者都是"从头开始、同一速度"，只有整体偏移需要修正。因此 scale 恒为 1，
+     对齐只靠 offset（用户手动 ±2s 校准，按歌曲持久化）。若某首确实有系统性快慢，
+     校准按钮即可解决，且不会像线性拉伸那样越往后越离谱。 */
   function lyricKey() {
     return S.current ? (S.current.s || 'tencent') + ':' + S.current.id : '';
   }
@@ -792,15 +847,7 @@
     var k = lyricKey();
     S.lyricOffset = k ? (load('qy.lyricoff.' + k, 0) || 0) : 0;
   }
-  function calcLyricScale() {
-    if (!S.lyrics.length) return;
-    var d = audio.duration;
-    var last = S.lyrics[S.lyrics.length - 1].t;
-    if (!isFinite(d) || d <= 0 || last <= 0) { S.lyricScale = 1; return; }
-    var s = d / last;
-    // 轻微差异(<8%)不缩放，避免正常歌词被无谓拉伸；限幅防试听片段把歌词压成飞快
-    S.lyricScale = (s > 0.92 && s < 1.08) ? 1 : Math.max(0.4, Math.min(3, s));
-  }
+  function calcLyricScale() { S.lyricScale = 1; }
   function mappedT(l) { return l.t * S.lyricScale + S.lyricOffset; }
 
   function applyLyric(text) {

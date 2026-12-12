@@ -312,10 +312,21 @@
           if (!u || !u.url) throw new Error('B站音频解析失败');
           return {
             url: u.url, pic: pick.pic || '', lrc: '', dur: u.dur || 0, br: 0,
-            from: 'bilibili', bvid: pick.id, title: pick.n
+            from: 'bilibili', bvid: pick.id, cid: u.cid || '', title: pick.n
           };
         });
       });
+    },
+
+    /* B站字幕歌词：有 CC/AI 字幕时同源；免登录大多为空，返回 '' 让上层回退原曲歌词 */
+    biliLyric: function (bvid, cid) {
+      if (!bvid) return Promise.resolve('');
+      return withTimeout(
+        fetch('/api/bili?a=lyric&bvid=' + encodeURIComponent(bvid) +
+          (cid ? '&cid=' + encodeURIComponent(cid) : ''), { cache: 'no-store' })
+          .then(function (r) { return r.json(); }), TIMEOUT
+      ).then(function (d) { return (d && d.ok && d.lrc && d.lrc.indexOf('[') > -1) ? d.lrc : ''; })
+        .catch(function () { return ''; });
     },
 
     /* 歌词文本：no-store 避免缓存住空响应；直取 Meting，不经过 Worker 网关 */
