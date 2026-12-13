@@ -48,7 +48,7 @@
   }
 
   var S = {
-    view: 'discover', library: [], charts: {}, lastList: [], query: '',
+    view: 'discover', library: [], charts: {}, lastList: [], query: '', srcFilter: 'all',
     hotChart: null, chartAt: 0,
     current: null, queue: [], index: -1, playing: false,
     shuffle: load('qy.shuffle', false), repeat: load('qy.repeat', 'all'),
@@ -526,20 +526,44 @@
         '<p style="color:var(--muted);font-size:12px;margin:0">输入歌名或歌手，全网实时搜索。热门与小众一视同仁；搜过的词会留下缓存，断网也能找。</p></div>';
       return;
     }
-    S.lastList = S.results.slice();
+    // 音源筛选：按当前选择过滤列表，统计各音源数量
+    var counts = { all: S.results.length, netease: 0, tencent: 0, kugou: 0, bilibili: 0 };
+    S.results.forEach(function (t) { var s = t.s || 'tencent'; if (counts[s] !== undefined) counts[s]++; });
+    var shown = S.srcFilter === 'all' ? S.results : S.results.filter(function (t) {
+      return (t.s || 'tencent') === S.srcFilter;
+    });
+    S.lastList = shown.slice();
     var loading = S.searching && !S.results.length
       ? '<div style="margin-top:14px">' + '<div class="skel"></div>'.repeat(6) + '</div>' : '';
     var source = S.fromCache ? '此前缓存 · 离线可听' : (S.searching ? '正在搜索全网…' : '全网实时结果');
+    var srcOpts = [['all', '全部'], ['netease', '网易云'], ['bilibili', 'B站'], ['tencent', 'QQ音乐'], ['kugou', '酷狗']];
+    var filterBar = S.results.length ? '<div class="src-filter" role="group" aria-label="按音源筛选">' +
+      srcOpts.map(function (o) {
+        var n = counts[o[0]];
+        return '<button class="src-chip' + (S.srcFilter === o[0] ? ' on' : '') + '" data-src="' + o[0] + '"' +
+          (n ? '' : ' disabled') + '>' + o[1] + (n ? '<i>' + n + '</i>' : '') + '</button>';
+      }).join('') + '</div>' : '';
     v.innerHTML = '<div class="section"><div class="section-head"><h2>“' + esc(q) + '”的搜索结果<small>' +
       (S.results.length ? S.results.length + ' 首 · ' + source : source) + '</small></h2></div>' +
-      (S.results.length ? trackList(S.results, { emptyTitle: '', emptyText: '' }) : '') +
+      filterBar +
+      (shown.length ? trackList(shown, { emptyTitle: '', emptyText: '' }) : '') +
       loading +
       ((!S.results.length && !S.searching) ? emptyState('没有找到相关歌曲', '换个关键词试试，或检查网络连接。', 'i-search') : '') +
+      ((S.results.length && !shown.length) ? emptyState('该音源暂无结果', '点上面的「全部」看其他音源。', 'i-search') : '') +
       (S.searching && S.results.length ? '<p style="color:var(--faint);font-size:11px;margin:14px 2px 0">正在搜索全网曲库…</p>' : '') +
       (S.searchMore ? '<div style="text-align:center;margin:18px 0 6px"><button class="more" id="loadMore"' + (S.loadingMore ? ' disabled' : '') + '>' +
         (S.loadingMore ? '正在加载…' : '加载更多 · 已显示 ' + S.results.length + ' / ' + S.searchTotal + ' 首') + '</button></div>' : '') +
       '</div>';
     bindList(v);
+    var chips = v.querySelectorAll('.src-chip');
+    for (var ci = 0; ci < chips.length; ci++) {
+      (function (chip) {
+        chip.onclick = function () {
+          S.srcFilter = chip.getAttribute('data-src') || 'all';
+          renderSearch();
+        };
+      })(chips[ci]);
+    }
     var more = $('#loadMore');
     if (more) more.onclick = loadMoreResults;
   }
@@ -577,6 +601,7 @@
   function doSearch(q) {
     q = String(q || '').trim();
     S.query = q;
+    S.srcFilter = 'all';
     if (!q) { S.results = []; renderView(); return; }
     var seq = ++S.searchSeq;
     S.searching = S.online;

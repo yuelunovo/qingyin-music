@@ -230,24 +230,32 @@
     });
   }
 
-  /* 回退搜索：QQ 音乐 JSONP，失败再退酷狗 */
-  function searchFallback(q, page, limit) {
+  /* QQ 音乐搜索：独立并行音源，失败返回空不影响其他平台 */
+  function qqSearch(q, page, limit) {
     return withTimeout(qqJSONP('p=' + page + '&n=' + limit + '&w=' + q), TIMEOUT)
       .then(function (data) {
         var song = (((data || {}).data || {}).song) || {};
-        var list = song.list || [];
-        var tracks = list.map(normalizeQQ).filter(function (t) { return t && t.n; });
+        var tracks = (song.list || []).map(normalizeQQ).filter(function (t) { return t && t.n; });
         tracks.total = Number(song.totalnum) || tracks.length;
         return tracks;
-      })
-      .catch(function () {
-        var cb = 'kg_cb_' + Date.now();
-        return withTimeout(jsonp(KG_SEARCH + '?keyword=' + q + '&page=' + page + '&pagesize=' + limit + '&callback=' + cb, cb), TIMEOUT)
-          .then(function (data) {
-            var list = (((data || {}).data || {}).lists) || [];
-            return list.map(normalizeKG).filter(function (t) { return t && t.n; });
-          });
-      });
+      }).catch(function () { return []; });
+  }
+
+  /* 酷狗搜索：独立并行音源，失败返回空不影响其他平台 */
+  function kgSearch(q, page, limit) {
+    var cb = 'kg_cb_' + Date.now() + '_' + Math.floor(Math.random() * 1e6);
+    return withTimeout(jsonp(KG_SEARCH + '?keyword=' + q + '&page=' + page + '&pagesize=' + limit + '&callback=' + cb, cb), TIMEOUT)
+      .then(function (data) {
+        var list = (((data || {}).data || {}).lists) || [];
+        return list.map(normalizeKG).filter(function (t) { return t && t.n; });
+      }).catch(function () { return []; });
+  }
+
+  /* 兼容旧调用：网易云彻底失败时的兜底（现主搜索已并行各平台，此函数仅保留给外部引用） */
+  function searchFallback(q, page, limit) {
+    return qqSearch(q, page, limit).then(function (tracks) {
+      return tracks.length ? tracks : kgSearch(q, page, limit);
+    });
   }
 
   /* B站完整版搜索：并入主搜索结果，标记为 s='bilibili'。
@@ -273,6 +281,34 @@
           };
         });
       }).catch(function () { return []; });
+  }
+
+  /* 多平台交错合并：主源(网易云) + QQ + 酷狗 + B站 轮转插入，
+     第一屏就能看到不同音源。跨平台同名同歌手去重，保留先出现的（主源优先）。
+     B站服务端已按相关度排序并剔除伴奏/改编。 */
+  function interleaveSources(main, extras) {
+    var lists = [main || []].concat((extras || []).map(function (x) { return x || []; }));
+    var idx = lists.map(function () { return 0; });
+    var out = [], seen = {};
+    function key(t) {
+      return String(t.n || '').toLowerCase().replace(/\s|\(|\)|（|）|\[|\]/g, '').slice(0, 24) + '|' +
+        String(t.a || '').toLowerCase().split(/[\/、,]/)[0].slice(0, 12);
+    }
+    function add(t) {
+      var k = key(t);
+      if (seen[k]) return;
+      seen[k] = 1;
+      out.push(t);
+    }
+    var total = lists.reduce(function (s, l) { return s + l.length; }, 0);
+    for (var n = 0; n < total; n++) {
+      var added = false;
+      for (var s = 0; s < lists.length; s++) {
+        if (idx[s] < lists[s].length) { add(lists[s][idx[s]++]); added = true; }
+      }
+      if (!added) break;
+    }
+    return out;
   }
 
   /* 兜底解析：直接请求 Meting 的 type=song */
@@ -373,14 +409,23 @@
         return r.text();
       }).then(parseTracks).catch(function () { return legacy(); });
 
-      // B站完整版融入同一搜索结果：只取第一页、最多 8 条作为补充，
-      // 全部失败也不影响主曲库（catch 成空数组）。音源标注由 track.s='bilibili' 驱动。
-      var biliP = page === 1 ? biliSearch(kw, 8) : Promise.resolve([]);
-      return Promise.all([mainP, biliP]).then(function (both) {
+      // 四路音源并行搜索，任一失败只返回空数组，绝不影响其他平台。
+      // 第一页才并入 QQ/酷狗/B站做补充，翻页只走网易云主曲库（避免重复堆积）。
+      var extraP = page === 1
+        ? Promise.all([
+            qqSearch(q, 1, Math.min(limit, 12)),
+            kgSearch(q, 1, Math.min(limit, 12)),
+            biliSearch(kw, 8)
+          ])
+        : Promise.resolve([[], [], []]);
+      return Promise.all([mainP, extraP]).then(function (both) {
         var main = both[0] || [];
-        var bili = both[1] || [];
-        var out = main.concat(bili);
-        out.total = (Number(main.total) || main.length) + bili.length;
+        var extras = both[1] || [[], [], []];
+        var qq = extras[0] || [], kg = extras[1] || [], bili = extras[2] || [];
+        // 各平台交错插入前排：网易云 → QQ → 酷狗 → B站 轮转，
+        // 让用户第一屏就能看到多个音源（配合搜索页的音源筛选栏）。
+        var out = interleaveSources(main, [qq, kg, bili]);
+        out.total = (Number(main.total) || main.length) + qq.length + kg.length + bili.length;
         return out;
       });
     },
