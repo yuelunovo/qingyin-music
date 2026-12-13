@@ -576,6 +576,7 @@
     var label = S.playing ? '暂停' : '播放';
     each(['#btnPlay', '#imPlay'], function (b) { b.innerHTML = html; b.setAttribute('aria-label', label); });
     $('#immersive').classList.toggle('playing', !!S.playing && !!audio.src);
+    MediaCtl.push(true);
   }
 
   function syncProgress() {
@@ -628,6 +629,7 @@
     $('#btnCache').classList.toggle('on', isCached(t));
     $('#imCache').classList.toggle('on', isCached(t));
     updateCover();
+    MediaCtl.push(true);
   }
 
   function updateCover() {
@@ -695,6 +697,106 @@
     if (i >= 0) play(S.queue[i]);
   }
 
+  /* ---------------- 系统媒体控制（下拉状态栏 / 通知栏） ----------------
+     网页端：Media Session API，Chrome Android 会生成系统媒体通知；
+     APK 端：Capacitor WebView 不会产生系统媒体通知，走原生 MediaSession 插件。
+     两端共用同一套状态推送与按钮回调，避免只在某一端可用。 */
+  var MediaCtl = (function () {
+    var cap = window.Capacitor;
+    var native = !!(cap && typeof cap.isNativePlatform === 'function' &&
+      cap.isNativePlatform() && cap.Plugins && cap.Plugins.MediaSession);
+    var lastMeta = '';
+    var lastPush = 0;
+
+    function absUrl(u) {
+      if (!u) return '';
+      if (/^https?:\/\//i.test(u)) return u;
+      if (/^blob:/i.test(u)) return ''; // blob URL 原生端和 MediaMetadata 都读不到
+      return location.origin + u;
+    }
+    function artwork() {
+      if (!S.current) return '';
+      // 始终用同源封面 API：coverUrl 在封面落库后会变成 blob:，
+      // 而 blob URL 原生端与 MediaMetadata 都读不到，会导致状态栏封面时有时无。
+      var u = coverApi(S.current);
+      var ck = (S.current.s || 'tencent') + ':' + S.current.id;
+      if (!u) u = (S.metaCache[ck] && S.metaCache[ck].pic) || '';
+      if (!u && S.current.pic && !/injahow|meting/i.test(S.current.pic)) u = S.current.pic;
+      return absUrl(u);
+    }
+    function push(force) {
+      if (!S.current) {
+        if (native) { try { cap.Plugins.MediaSession.clear(); } catch (e) {} }
+        return;
+      }
+      var now = Date.now();
+      if (!force && now - lastPush < 3000) return;
+      lastPush = now;
+      var info = {
+        title: S.current.n || '轻音',
+        artist: S.current.a || '未知歌手',
+        album: S.current.al || '',
+        artwork: artwork(),
+        playing: !!S.playing,
+        position: audio.currentTime || 0,
+        duration: audio.duration || 0
+      };
+      if (native) {
+        try { cap.Plugins.MediaSession.update(info).catch(function () {}); } catch (e) {}
+        return;
+      }
+      if (!('mediaSession' in navigator)) return;
+      try {
+        var key = info.title + '|' + info.artist + '|' + info.album + '|' + info.artwork;
+        if (key !== lastMeta && window.MediaMetadata) {
+          navigator.mediaSession.metadata = new MediaMetadata({
+            title: info.title, artist: info.artist, album: info.album,
+            artwork: info.artwork ? [{ src: info.artwork, sizes: '512x512', type: 'image/jpeg' }] : []
+          });
+          lastMeta = key;
+        }
+        navigator.mediaSession.playbackState = info.playing ? 'playing' : 'paused';
+        if (info.playing && info.duration > info.position) {
+          navigator.mediaSession.setPositionState({
+            duration: info.duration, playbackRate: 1,
+            position: Math.min(info.position, info.duration - 0.1)
+          });
+        }
+      } catch (e) {}
+    }
+    function handle(action, value) {
+      try {
+        if (action === 'play' || action === 'toggle') { if (audio.paused) togglePlay(); }
+        else if (action === 'pause') { if (!audio.paused) audio.pause(); }
+        else if (action === 'next') nextTrack();
+        else if (action === 'prev') prevTrack();
+        else if (action === 'seekto' || action === 'seek') {
+          var t = Number(value);
+          if (isFinite(t) && audio.duration) {
+            audio.currentTime = Math.max(0, Math.min(t, audio.duration - 0.2));
+          }
+        }
+      } catch (e) {}
+    }
+    function bind() {
+      if (native) {
+        try { cap.Plugins.MediaSession.addListener('action', function (e) { handle(e && e.action, e && e.value); }); } catch (e) {}
+        try { cap.Plugins.MediaSession.enable(); } catch (e) {}
+      } else if ('mediaSession' in navigator) {
+        var set = function (a, fn) { try { navigator.mediaSession.setActionHandler(a, fn); } catch (e) {} };
+        set('play', function () { handle('play'); });
+        set('pause', function () { handle('pause'); });
+        set('previoustrack', function () { handle('prev'); });
+        set('nexttrack', function () { handle('next'); });
+        set('seekto', function (e) { handle('seekto', e && e.seekTime); });
+        set('seekbackward', function () { seekBy(-10); });
+        set('seekforward', function () { seekBy(10); });
+      }
+    }
+    return { bind: bind, push: push, handle: handle, isNative: native };
+  })();
+  window.QYMediaCtl = MediaCtl; // 供自动化探针验证状态推送
+
   /* 键盘快捷键的微小辅助：相对跳转 / 相对音量 */
   function seekBy(sec) {
     if (!audio.duration || !audio.src) return;
@@ -734,6 +836,7 @@
     if (S.current && !S.cachingKey && /加载中|音源失效|缓存 \d+%/.test($('#pArtist').textContent)) updatePlayerMeta();
     syncProgress();
     updateLyric();
+    MediaCtl.push(); // 节流推送播放进度到系统媒体控制中心
   });
   audio.addEventListener('ended', function () {
     if (S.repeat === 'one') { audio.currentTime = 0; audio.play().catch(function () {}); return; }
@@ -1675,6 +1778,7 @@
     syncQualityUI();
     updateSleepBtn();
     bindEvents();
+    MediaCtl.bind();
     updateNet();
     probeNetwork();
     renderView();
