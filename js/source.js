@@ -163,9 +163,14 @@
   }
 
   /* 探测音频总长度与是否支持 Range。返回 {total, ranged}。
-     支持 Range 才能分段续传；不支持则退回整首下载。 */
-  function probeRange(url) {
-    return fetchRetry(url, { headers: { Range: 'bytes=0-0' }, cache: 'no-store' }, 4, 12000, 900)
+     支持 Range 才能分段续传；不支持则退回整首下载。
+     极弱网放宽超时：探测阶段就超时会误判"不支持 Range"而退回整首，使缓存更难成功。
+     不设 cache:'no-store'——播放已下载的数据可能已在浏览器 HTTP 缓存，允许复用实现"听一遍就近乎下完"。 */
+  function probeRange(url, o) {
+    var weak = !!(o && o.weakNet);
+    return fetchRetry(url,
+      { headers: { Range: 'bytes=0-0' } },
+      weak ? 3 : 4, weak ? 30000 : 12000, weak ? 1400 : 900)
       .then(function (r) {
         var cr = r.headers.get('Content-Range') || '';
         var m = cr.match(/bytes\s+0-0\/(\d+)/i);
@@ -175,16 +180,39 @@
       }).catch(function () { return { total: 0, ranged: false }; });
   }
 
+  /* 带真超时的分段请求：AbortController 在超时时真正中断底层请求，
+     避免极弱网下"JS 判超时但请求仍在后台跑"，重试请求堆积把带宽打满。
+     老 WebView 无 AbortController 时退回 fetchRetry 单发。 */
+  function fetchSegment(url, opts, timeout) {
+    if (typeof AbortController === 'undefined') return fetchRetry(url, opts, 1, timeout, 0).then(function (r) { return r.arrayBuffer(); });
+    var ctrl = new AbortController();
+    var o2 = {};
+    for (var k in opts) o2[k] = opts[k];
+    o2.signal = ctrl.signal;
+    var timer = setTimeout(function () { ctrl.abort(); }, timeout);
+    return fetch(url, o2).then(function (r) {
+      clearTimeout(timer);
+      if (!r.ok && r.status !== 206) { var e = new Error('HTTP ' + r.status); e.status = r.status; throw e; }
+      return r.arrayBuffer();
+    }, function (e) { clearTimeout(timer); throw e; });
+  }
+
   /* 分段下载：逐段 Range 请求，每段落库回调 onPart(i, buf, total)，支持断点续传。
      have = 已缓存的段号数组，跳过不重复下；onProgress(pct, gotBytes)。
-     任一段最多重试 NET.tries 次；段与段串行，避免弱网并发把带宽打满。 */
-  function downloadSegmented(url, have, onPart, onProgress) {
+     o.weakNet：极弱网模式——单段超时 90s、失败重试 3 次并做第二轮补漏，避免一次抖动就 partial。
+     段与段串行，避免弱网并发把带宽打满；真超时会 abort 底层请求，不堆积。 */
+  function downloadSegmented(url, have, onPart, onProgress, o) {
+    var weak = !!(o && o.weakNet);
+    var segTimeout = weak ? 90000 : 30000;
+    var segTries = weak ? 3 : 5;
+    var segBackoff = weak ? 1500 : 900;
     var done = Object.create(null);
     (have || []).forEach(function (i) { done[i] = true; });
-    return probeRange(url).then(function (info) {
+    return probeRange(url, o).then(function (info) {
       if (!info.ranged || !info.total) {
-        // 不支持 Range：退回整首流式下载，仍按固定段回调，便于统一落库
-        return downloadOne(url, function (pct) { if (onProgress) onProgress(pct); }, 5, 120000, 1000).then(function (blob) {
+        // 不支持 Range：退回整首流式下载，弱网下大幅放宽超时，仍按固定段回调便于统一落库
+        return downloadOne(url, function (pct) { if (onProgress) onProgress(pct); },
+          weak ? 3 : 5, weak ? 300000 : 120000, 1000).then(function (blob) {
           return blobBuffer(blob).then(function (buf) {
             var size = NET.partSize, n = Math.ceil(buf.byteLength / size);
             for (var i = 0; i < n; i++) {
@@ -202,29 +230,41 @@
         if (done[i]) got += Math.min(size, info.total - i * size);
       });
       if (onProgress) onProgress(Math.round(got / info.total * 100));
-      var chain = Promise.resolve();
-      var failed = [];
-      for (var i = 0; i < count; i++) {
-        (function (idx) {
-          if (done[idx]) return;
+
+      function trySegment(start, end) {
+        function attempt(i) {
+          return fetchSegment(url, { headers: { Range: 'bytes=' + start + '-' + end } }, segTimeout)
+            .then(function (buf) { if (!buf || buf.byteLength < 1) throw new Error('空段'); return buf; })
+            .catch(function (e) {
+              if (i >= segTries) throw e;
+              return sleep(Math.min(6000, segBackoff * Math.pow(1.7, i - 1)) + Math.random() * 250)
+                .then(function () { return attempt(i + 1); });
+            });
+        }
+        return attempt(1);
+      }
+      // 一轮：串行下载给定段号，成功的立即落库+报进度，失败的收集起来
+      function pass(indices) {
+        var chain = Promise.resolve(), failed = [];
+        indices.forEach(function (idx) {
           chain = chain.then(function () {
             var start = idx * size, end = Math.min(start + size, info.total) - 1;
-            // 弱网下单段重试仍失败：吞掉错误、记下段号继续下一段；
-            // 已成功的段已落库，UI 下次可只补失败段，不再整首重来、也不弹 Failed to fetch。
-            return fetchRetry(url,
-              { headers: { Range: 'bytes=' + start + '-' + end }, cache: 'no-store' },
-              5, 30000, 900)
-              .then(function (r) { return r.arrayBuffer(); })
-              .then(function (buf) {
-                if (!buf || buf.byteLength < 1) throw new Error('空段');
-                if (onPart) onPart(idx, buf, info.total);
-                got += buf.byteLength;
-                if (onProgress) onProgress(Math.round(got / info.total * 100));
-              }).catch(function () { failed.push(idx); });
+            return trySegment(start, end).then(function (buf) {
+              if (onPart) onPart(idx, buf, info.total);
+              got += buf.byteLength;
+              if (onProgress) onProgress(Math.round(got / info.total * 100));
+            }).catch(function () { failed.push(idx); });
           });
-        })(i);
+        });
+        return chain.then(function () { return failed; });
       }
-      return chain.then(function () {
+      var todo = [];
+      for (var i = 0; i < count; i++) if (!done[i]) todo.push(i);
+      // 第一轮 +（弱网）第二轮只补失败段：一次抖动不再直接判 partial
+      return pass(todo).then(function (failed) {
+        if (!failed.length || !weak) return failed;
+        return pass(failed);
+      }).then(function (failed) {
         return { total: info.total, parts: count, failed: failed };
       });
     });
@@ -380,7 +420,7 @@
     var t = timeout || 60000, n = tries || 3;
     var timer = setTimeout(function () { if (controller) controller.abort(); }, (t + 8000) * n);
     function done() { clearTimeout(timer); }
-    var opts = { mode: 'cors', cache: 'no-store' };
+    var opts = { mode: 'cors' };
     if (controller) opts.signal = controller.signal;
     // 整首下载也必须走重试；此前裸 fetch 一遇弱网抖动就抛 "Failed to fetch"
     return fetchRetry(url, opts, tries || 3, timeout || 60000, backoff).then(function (r) {
@@ -717,8 +757,8 @@
 
     /* 分段续传下载：弱网下逐段写入缓存，中断后可续。
        have=已缓存段号，onPart(i,buf,total) 每段落库回调，onProgress(pct) 进度。 */
-    downloadSegmented: function (url, have, onPart, onProgress) {
-      return downloadSegmented(url, have, onPart, onProgress);
+    downloadSegmented: function (url, have, onPart, onProgress, o) {
+      return downloadSegmented(url, have, onPart, onProgress, o);
     },
 
     /* 统一弱网重试请求：给歌词/封面/接口用，失败自动退避重试 */

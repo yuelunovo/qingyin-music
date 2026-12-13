@@ -1238,7 +1238,10 @@
     }, S.weakNet ? 1200 * S.srcFailCount : 700);  // 弱网指数退避，给网络恢复时间
   });
 
-  /* 真正开始播放后恢复状态文字（清除"加载中…"）；并延迟自动缓存 */
+  /* 真正开始播放后恢复状态文字（清除"加载中…"）；并立即启动"边听边缓存"。
+     v27.9.4：原先播放 5s 后才缓存，弱网下等于让缓存错过播放已缓冲的数据。
+     现在一开始播放就并行缓存同一 URL（下载层去掉了 no-store，可命中浏览器
+     已缓冲的内容），听完一遍时缓存通常也已完成；缓存失败只是保留分段供续传。 */
   audio.addEventListener('playing', function () {
     if (S.current) { updatePlayerMeta(); recordPlay(); }
     if (!S.autoCache || !S.current || !S.online) return;
@@ -1246,7 +1249,7 @@
     var t = S.current;
     audio._cacheTimer = setTimeout(function () {
       if (S.current === t && !isCached(t)) cacheTrack(t, true);
-    }, 5000);
+    }, 300);
   });
 
   /* ---------------- 歌词 ---------------- */
@@ -1576,7 +1579,7 @@
           lastPct = pct;
           // 状态栏只在被缓存歌仍是当前播放歌时才更新，避免覆盖切歌后的歌手信息
           if (!silent && sameTrack(t, S.current)) setStatus('缓存 ' + pct + '%');
-        }).then(function (res) {
+        }, { weakNet: S.weakNet }).then(function (res) {
           // 弱网下个别段重试仍失败：已成功的段已落库，返回信号让 UI 提示续传，
           // 不再抛 "Failed to fetch" 打断用户。
           if (res && res.failed && res.failed.length) return { partial: true, failed: res.failed };
