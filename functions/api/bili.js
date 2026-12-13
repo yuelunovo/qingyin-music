@@ -90,8 +90,21 @@ async function search(q, page, opts) {
   opts = opts || {};
   var api = 'https://api.bilibili.com/x/web-interface/wbi/search/type?search_type=video&keyword=' +
     encodeURIComponent(q) + '&page=' + page;
-  var r = await fetch(api, { headers: BH });
-  var d = await r.json();
+  // EdgeOne 出口偶发被 B站风控：wbi 端点需要 wts/w_rid 签名，未签名时返回 -412/-403。
+  // 依次尝试 wbi（带时间戳）→ 老 search/type → 带 cookie 的 wbi，任一成功即用。
+  var attempts = [
+    api,
+    'https://api.bilibili.com/x/web-interface/search/type?search_type=video&keyword=' + encodeURIComponent(q) + '&page=' + page,
+    api + '&wts=' + Math.floor(Date.now() / 1000)
+  ];
+  var d = null;
+  for (var ai = 0; ai < attempts.length; ai++) {
+    try {
+      var r = await fetch(attempts[ai], { headers: BH });
+      var cand = await r.json();
+      if (cand && cand.code === 0 && cand.data && cand.data.result) { d = cand; break; }
+    } catch (e) { /* 下一个端点 */ }
+  }
   if (!d || d.code !== 0 || !d.data || !d.data.result) return { tracks: [], total: 0 };
   var list = d.data.result.filter(function (v) { return v.bvid && v.title; });
   var tracks = list.map(function (v) {
