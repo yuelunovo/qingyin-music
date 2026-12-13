@@ -572,6 +572,11 @@
     // 就把其它音源的"加载更多"也一起关掉。
     var moreShown = S.srcFilter === 'all' ? S.results.length : shown.length;
     var moreTotal = S.srcFilter === 'all' ? S.searchTotal : ((S.srcTotals && S.srcTotals[S.srcFilter]) || shown.length);
+    // 总数只是上游估计值：单源翻页累加后，分母可能停在首次搜索值，出现"已显示 56 / 11 首"
+    // 这种自相矛盾的文案。分母不大于分子时干脆不显示分母，只报已显示数。
+    var moreText = (moreTotal && moreTotal > moreShown)
+      ? ('加载更多 · 已显示 ' + moreShown + ' / ' + moreTotal + ' 首')
+      : ('加载更多 · 已显示 ' + moreShown + ' 首');
     var canMore = S.srcFilter === 'all' || S.srcFilter === 'netease'
       ? S.searchMore
       : (S.srcMore && S.srcMore[S.srcFilter] !== undefined ? S.srcMore[S.srcFilter] : true);
@@ -591,7 +596,7 @@
       ((S.results.length && !shown.length) ? emptyState('该音源暂无结果', '点上面的「全部」看其他音源。', 'i-search') : '') +
       (S.searching && S.results.length ? '<p style="color:var(--faint);font-size:11px;margin:14px 2px 0">正在搜索全网曲库…</p>' : '') +
       (canMore ? '<div style="text-align:center;margin:18px 0 6px"><button class="more" id="loadMore"' + (S.loadingMore ? ' disabled' : '') + '>' +
-        (S.loadingMore ? '正在加载…' : '加载更多 · 已显示 ' + moreShown + ' / ' + moreTotal + ' 首') + '</button></div>' : '') +
+        (S.loadingMore ? '正在加载…' : moreText) + '</button></div>' : '') +
       '</div>';
     bindList(v);
     var chips = v.querySelectorAll('.src-chip');
@@ -638,8 +643,16 @@
         S.srcPages[onlySrc] = page;
         // 该源返回空 / 只返回重复 → 下次不再翻（但只关掉这一个源）
         S.srcMore[onlySrc] = added > 0;
+        // 翻页后同步该源总数：首次搜索的 total 常偏小（酷我/B站只报当页），
+        // 用上游新报值与当前该源已显示数的较大者，避免分母停在旧值。
+        var reported = Number(more && more.total) || 0;
+        var srcShown = 0;
+        S.results.forEach(function (t) { if (t.s === onlySrc) srcShown++; });
+        S.srcTotals[onlySrc] = Math.max(reported, srcShown);
       } else {
         S.searchPage = page;
+        // 总数只增不减：上游 total 偏小时以已显示数兜底，避免分母 < 分子
+        S.searchTotal = Math.max(Number(S.searchTotal) || 0, S.results.length);
         S.searchMore = more && more.length > 0 && S.results.length < S.searchTotal;
       }
       S.results.sort(function (a, b) { return (a.fee === 1 ? 1 : 0) - (b.fee === 1 ? 1 : 0); });
