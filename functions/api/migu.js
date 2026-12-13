@@ -163,9 +163,11 @@ async function miguSearch(q, page, n) {
 async function miguUrl(id, cp, br) {
   var flags = { standard: 'PQ', high: 'HQ', lossless: 'SQ' };
   var flag = flags[br] || 'PQ';
-  var u = 'https://c.musicapp.migu.cn/strategy/listen-url/h5/v2.4?contentId=' + encodeURIComponent(id) +
-    '&copyrightId=' + encodeURIComponent(cp || '') + '&resourceType=2&netType=01&toneFlag=' + flag +
-    '&scene=&lowerQualityContentId=' + encodeURIComponent(id);
+  /* 咪咕同一套 /strategy/listen-url/h5/v2.4 在两个官方域名下都可用。
+     EdgeOne 出口访问 c.musicapp.migu.cn 时偶发只拿到 361 字节（code=000000 但无 url），
+     而 app.c.nf.migu.cn 出口正常（搜索接口即用此域名），因此两个域名都尝试，
+     任一拿到直链立即返回，避免出口 IP 差异导致整首歌判死。 */
+  var hosts = ['https://app.c.nf.migu.cn', 'https://c.musicapp.migu.cn'];
   var headers = {
     'User-Agent': MOBILE_UA,
     'birth': 'h5page',
@@ -177,21 +179,24 @@ async function miguUrl(id, cp, br) {
   var attempts = [];
   // 匿名 H5 三档通常返回同一条 128k 直链；仍逐级试一次，若上游 later 开放高码率即可自动受益
   var order = flag === 'PQ' ? ['PQ', 'HQ'] : (flag === 'HQ' ? ['HQ', 'PQ'] : ['SQ', 'PQ']);
-  for (var i = 0; i < order.length; i++) {
-    var target = u.replace(/toneFlag=[A-Z]+/, 'toneFlag=' + order[i]);
-    try {
-      var r = await withTimeout(fetch(target, { headers: headers }), 12000);
-      var buf = await r.arrayBuffer();
-      var b = new Uint8Array(buf);
-      var d = decrypt(buf);
-      attempts.push(order[i] + ':http=' + r.status + ' len=' + b.length +
-        ' head=' + Array.prototype.slice.call(b, 0, 4).join(',') +
-        ' code=' + (d && d.code) + ' info=' + (d && d.info) +
-        ' json=' + JSON.stringify(d || {}).slice(0, 320));
-      if (d && d.code === '000000' && d.data && d.data.url) {
-        return { url: safe(d.data.url), br: { PQ: 128000, HQ: 320000, SQ: 999000 }[order[i]] || 128000 };
-      }
-    } catch (e) { attempts.push(order[i] + ':' + String((e && e.message) || e)); }
+  for (var h = 0; h < hosts.length; h++) {
+    for (var i = 0; i < order.length; i++) {
+      var u = hosts[h] + '/strategy/listen-url/h5/v2.4?contentId=' + encodeURIComponent(id) +
+        '&copyrightId=' + encodeURIComponent(cp || '') + '&resourceType=2&netType=01&toneFlag=' + order[i] +
+        '&scene=&lowerQualityContentId=' + encodeURIComponent(id);
+      try {
+        var r = await withTimeout(fetch(u, { headers: headers }), 12000);
+        var buf = await r.arrayBuffer();
+        var b = new Uint8Array(buf);
+        var d = decrypt(buf);
+        attempts.push(hosts[h].split('//')[1] + '/' + order[i] + ':http=' + r.status + ' len=' + b.length +
+          ' code=' + (d && d.code) + ' info=' + (d && d.info) +
+          ' json=' + JSON.stringify(d || {}).slice(0, 320));
+        if (d && d.code === '000000' && d.data && d.data.url) {
+          return { url: safe(d.data.url), br: { PQ: 128000, HQ: 320000, SQ: 999000 }[order[i]] || 128000 };
+        }
+      } catch (e) { attempts.push(hosts[h].split('//')[1] + '/' + order[i] + ':' + String((e && e.message) || e)); }
+    }
   }
   return { debug: attempts.join(' | ') };
 }
