@@ -30,7 +30,7 @@
     if (/^http\s*5\d\d/i.test(m)) return '服务暂时不可用，请稍后重试';
     if (/^http\s*4\d\d/i.test(m)) return '资源暂时不可用';
     if (/^\[object/i.test(m)) return '网络暂时不稳';
-    if (/该音源暂无可用直链|unknown song|无可用直链/i.test(m)) return '该平台暂无免费直链，点音源筛选换个平台试试';
+    if (/该音源暂无可用直链|unknown song|无可用直链/i.test(m)) return '该平台暂无免费直链，已自动移除该音源';
     return m;
   }
   window.QYFriendlyErr = friendlyErr; // 供弱网探针验证文案映射
@@ -62,10 +62,59 @@
     quality: load('qy.quality', 'high'), downloading: false,
     srcFailCount: 0, srcFailKey: '', biliPlaying: null,
     lyricScale: 1, lyricOffset: 0, posterData: null, lyricFrom: '',
-    playStats: load('qy.playstats', { total: 0, days: {} })
+    playStats: load('qy.playstats', { total: 0, days: {} }),
+    deadSources: load('qy.deadsources', {})   // 已确认无直链的音源 key→时间戳，7 天后自动恢复
   };
   var QUALITY_LABEL = { standard: '标准', high: '高品质', lossless: '无损' };
   var audio = $('#audio');
+
+  /* ---------------- 失效音源剔除 ----------------
+     用户诉求：搜得到却播不了的音源不要再留着报错、让用户手动换，直接删掉。
+     只对"上游明确回答无直链"（Source.meta 抛 noSource）生效；网络超时/抖动不删，
+     避免极弱网把本来能播的歌误删。黑名单按 source:id 记录，7 天后自动过期重试。 */
+  var DEAD_TTL = 7 * 86400000;
+  function trackKey(t) { return (t && t.s || 'tencent') + ':' + (t && t.id); }
+  function isDeadSource(t) {
+    if (!t) return false;
+    var key = trackKey(t), ts = S.deadSources[key];
+    if (!ts) return false;
+    if (Date.now() - ts > DEAD_TTL) { delete S.deadSources[key]; save('qy.deadsources', S.deadSources); return false; }
+    return true;
+  }
+  function filterDead(list) { return (list || []).filter(function (t) { return !isDeadSource(t); }); }
+  /* 确认无直链：拉黑该音源并从所有当前列表移除；若正在播它则顺延下一首。
+     返回是否真的移除，供 play() 决定是否跳过"音源不可用"报错。 */
+  function dropDeadSource(track) {
+    if (!track) return false;
+    var key = trackKey(track);
+    S.deadSources[key] = Date.now();
+    save('qy.deadsources', S.deadSources);
+    var wasCurrent = S.current && trackKey(S.current) === key;
+    S.results = filterDead(S.results);
+    S.lastList = filterDead(S.lastList);
+    S.queue = filterDead(S.queue);
+    S.hotChart = filterDead(S.hotChart);
+    S.favorites = filterDead(S.favorites); save('qy.favorites', S.favorites);
+    S.recent = filterDead(S.recent); save('qy.recent', S.recent);
+    if (S.query) CacheDB.putSearch(S.query, S.results);
+    toast('已移除无法播放的音源：' + String(track.n || '').slice(0, 18));
+    if (wasCurrent) {
+      // 只清掉播放器，不自动续播：列表里可能连着多个死音源，自动续播会连锁报错。
+      // 用户点下一首时自然拿到已过滤后的干净队列。
+      stopAudio();
+      S.current = null; S.biliPlaying = null; S.index = -1;
+      each(['#pTitle', '#imTitle'], function (el) { el.textContent = '轻音'; });
+      each(['#pArtist', '#imArtist'], function (el) { el.textContent = '选择一首歌开始播放'; });
+      MediaCtl.push(true);
+    }
+    renderView(); updateCounts();
+    return true;
+  }
+  window.QYDead = {
+    key: trackKey, isDead: isDeadSource, drop: dropDeadSource, filter: filterDead,
+    reset: function () { S.deadSources = {}; save('qy.deadsources', {}); },
+    list: function () { return Object.keys(S.deadSources); }
+  };
 
   /* ---------------- 元数据与封面 ---------------- */
   function meta(track, force) {
@@ -308,7 +357,7 @@
 
   function renderDiscover() {
     var v = $('#view');
-    var hot = (S.hotChart && S.hotChart.length) ? S.hotChart.slice(0, 12) : S.library.slice(0, 12);
+    var hot = filterDead((S.hotChart && S.hotChart.length) ? S.hotChart : S.library).slice(0, 12);
     S.lastList = hot;
     var recent = S.recent.slice(0, 5);
     v.innerHTML =
@@ -580,9 +629,9 @@
       S.loadingMore = false;
       S.searchPage = page;
       var seen = {};
-      S.results.forEach(function (t) { seen[(t.s || 'tencent') + ':' + t.id] = 1; });
-      (more || []).forEach(function (t) {
-        var k = (t.s || 'tencent') + ':' + t.id;
+      S.results.forEach(function (t) { seen[trackKey(t)] = 1; });
+      filterDead(more || []).forEach(function (t) {
+        var k = trackKey(t);
         if (!seen[k]) { seen[k] = 1; S.results.push(t); }
       });
       S.searchMore = more && more.length > 0 && S.results.length < S.searchTotal;
@@ -614,7 +663,7 @@
     // 第一步：此前搜索过的结果（无论热门还是小众，都按同样方式缓存）
     CacheDB.getSearch(q).then(function (cached) {
       if (seq !== S.searchSeq || !cached || !cached.length) return;
-      S.results = cached.slice();
+      S.results = filterDead(cached).slice();
       S.fromCache = true;
       renderSearch();
     });
@@ -633,8 +682,9 @@
       $('#searchSpinner').hidden = true;
       S.searching = false;
       S.fromCache = false;
+      // 已确认无直链的音源不进结果（黑名单跨搜索生效）
       // VIP（fee=1）免费接口拿不到直链，排到后面，避免用户一点就失败
-      S.results = remote.slice().sort(function (a, b) {
+      S.results = filterDead(remote).slice().sort(function (a, b) {
         return (a.fee === 1 ? 1 : 0) - (b.fee === 1 ? 1 : 0);
       });
       S.searchTotal = Number(remote.total) || S.results.length;
@@ -718,6 +768,8 @@
         });
       }).catch(function (e) {
         if (S.current !== track) return;
+        // 确认"该音源无直链"→直接从列表剔除，不再让用户手动换源；网络抖动保留曲目
+        if (e && e.noSource) { dropDeadSource(track); return; }
         toast(friendlyErr(e) + '，无法获取播放地址');
         setStatus('音源不可用');
       });
@@ -729,6 +781,8 @@
         audio.play().catch(function () { toast('播放失败，点击播放重试'); });
       }).catch(function (e) {
         if (S.current !== track) return;
+        // 确认"该音源无直链"→直接从列表剔除，不再让用户手动换源；网络抖动保留曲目
+        if (e && e.noSource) { dropDeadSource(track); return; }
         toast(friendlyErr(e) + '，无法获取播放地址');
         setStatus('音源不可用');
       });

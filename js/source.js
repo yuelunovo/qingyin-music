@@ -474,12 +474,23 @@
       // 自动降级 B站只针对网易云试听版（绕开 30s 试听）。
       // QQ/酷狗是用户明确选的音源，解析失败必须如实报错，绝不能偷换成 B站视频声音。
       var allowBiliFallback = server === 'netease' && !(track && track.noBiliFallback);
-      return sameOrigin().catch(function () {
-        return sameOrigin().catch(function () {   // 同源二次尝试（抖动恢复）
-          return worker().catch(function () {      // Worker 兜底（短超时）
-            return meting().catch(function () {
+      // 区分"上游明确回答无直链"与"网络抖动/超时"：只有前者才把该音源判死并从列表剔除。
+      // 弱网下 all-fail 常见是超时，若也剔除会把本来能播的歌误删。
+      function definitive(e) {
+        var m = String((e && e.message) || e || '');
+        return /同源未解析到直链|无可用音源|无可用直链|unknown song|Worker 无直链/i.test(m)
+          && !/network|failed to fetch|timeout|超时|abort|http\s*[45]\d\d/i.test(m);
+      }
+      return sameOrigin().catch(function (e1) {
+        return sameOrigin().catch(function (e2) {   // 同源二次尝试（抖动恢复）
+          return worker().catch(function (e3) {      // Worker 兜底（短超时）
+            return meting().catch(function (e4) {
               if (allowBiliFallback) return Source.biliMeta(track);
-              throw new Error('该音源暂无可用直链');
+              var err = new Error('该音源暂无可用直链');
+              var noSrc = [e1, e2, e3, e4].some(definitive);
+              if (noSrc) err.noSource = true;
+              else { err.message = '网络暂时不稳，无法获取音源'; err.network = true; }
+              throw err;
             });
           });
         });
