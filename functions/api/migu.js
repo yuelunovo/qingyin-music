@@ -96,9 +96,21 @@ function normalizeTrack(s) {
     d: duration > 0 ? Math.round(duration) : 0,
     s: 'migu',
     pic: proxy(pic),
-    lrc: proxy(s.lyricUrl),
+    lrc: proxy(s.lyricUrl || s.lrcUrl),
     t: []
   };
+}
+
+/* 搜索接口常把 Live/现场版排在录音室原版前；只做排序，不按版本过滤，
+   用户想找 Live 时依然能往下翻到。 */
+function rankTracks(tracks, q) {
+  var first = normalize(String(q || '').trim().split(/\s+/)[0]);
+  if (!first) return tracks;
+  return tracks.slice().sort(function (a, b) {
+    var ae = strip(a.n) === first ? 0 : 1;
+    var be = strip(b.n) === first ? 0 : 1;
+    return ae - be;
+  });
 }
 
 /* EdgeOne 出口偶发被 content/search_all.do 判空（本地直连正常），
@@ -114,6 +126,7 @@ async function miguSearchFallback(q, page, n) {
     .filter(function (s) { return s && (s.contentId || s.id) && (s.name || s.songName); })
     .slice(0, n)
     .map(normalizeTrack);
+  tracks = rankTracks(tracks, q);
   return { tracks: tracks, total: Number((d && d.data && d.data.total) || tracks.length) };
 }
 
@@ -132,6 +145,7 @@ async function miguSearch(q, page, n) {
     var tracks = list.filter(function (s) { return s && (s.contentId || s.id) && s.name; })
       .slice(0, n).map(normalizeTrack);
     if (tracks.length) {
+      tracks = rankTracks(tracks, q);
       return { tracks: tracks, total: Number(((d && d.songResultData) || {}).total) || tracks.length, debug: debug };
     }
   } catch (e) { debug.primary = String((e && e.message) || e); /* 主接口抖动，走备用 */ }
