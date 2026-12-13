@@ -56,46 +56,84 @@ function pickPic(s) {
 /* 咪咕搜索结果不带时长，但有各音质文件大小。用 PQ/HQ 的 mp3 体积反推秒数：
    4317311B × 8 / 128kbps ≈ 270s，与真实时长一致。 */
 function guessDuration(s) {
-  var formats = (s && (s.newRateFormats || s.rateFormats)) || [];
+  var formats = (s && (s.newRateFormats || s.rateFormats || s.audioFormats)) || [];
   var rates = { LQ: 64000, PQ: 128000, HQ: 320000 };
   for (var i = 0; i < formats.length; i++) {
     var f = formats[i];
     var br = rates[f && f.formatType];
-    var size = Number(f && f.size);
+    var size = Number(f && (f.size || f.isize));
     if (br && size > 0) return Math.round(size * 8 / br);
   }
   return 0;
 }
+function absMigu(u) {
+  u = String(u || '');
+  if (/^https?:\/\//i.test(u)) return safe(u);
+  if (/^\/\//.test(u)) return 'https:' + u;
+  return u ? 'https://d.musicapp.migu.cn' + u : '';
+}
 
-async function miguSearch(q, page, n) {
-  var sw = encodeURIComponent('{"song":1}');
-  var api = 'https://app.c.nf.migu.cn/MIGUM2.0/v1.0/content/search_all.do?text=' + encodeURIComponent(q) +
-    '&pageNo=' + page + '&pageSize=' + n + '&isCopyright=1&sort=1&searchSwitch=' + sw;
+function normalizeTrack(s) {
+  var singers = Array.isArray(s.singers) ? s.singers : (Array.isArray(s.singerList) ? s.singerList : []);
+  var albums = Array.isArray(s.albums) ? s.albums : [];
+  var name = s.name || s.songName;
+  var pic = '';
+  if (Array.isArray(s.imgItems) && s.imgItems.length) {
+    var items = s.imgItems;
+    var pick = items.filter(function (x) { return x && x.imgSizeType === '02'; })[0] ||
+      items.filter(function (x) { return x && x.imgSizeType === '01'; })[0] || items[0];
+    pic = absMigu(pick && pick.img);
+  } else {
+    pic = absMigu(s.img2 || s.img1 || '');
+  }
+  var duration = Number(s.duration) || guessDuration(s);
+  return {
+    id: String(s.contentId || s.id || ''),
+    cp: String(s.copyrightId || ''),
+    n: strip(name),
+    a: singers.map(function (x) { return strip(x && x.name); }).filter(Boolean).join(' / '),
+    al: strip((albums[0] && albums[0].name) || s.album),
+    d: duration > 0 ? Math.round(duration) : 0,
+    s: 'migu',
+    pic: proxy(pic),
+    lrc: proxy(s.lyricUrl),
+    t: []
+  };
+}
+
+/* EdgeOne 出口偶发被 content/search_all.do 判空（本地直连正常），
+   这时退到咪咕 App 用的 bmw/search/song/v1.0，两路都返回统一曲目结构。 */
+async function miguSearchFallback(q, page, n) {
+  var api = 'https://app.c.nf.migu.cn/bmw/search/song/v1.0?pageNo=' + page + '&text=' + encodeURIComponent(q);
   var r = await withTimeout(fetch(api, {
-    headers: { 'User-Agent': UA, 'Referer': 'https://music.migu.cn/' }
+    headers: { 'User-Agent': UA, 'Referer': 'https://y.migu.cn/' }
   }), 12000);
   var d = await r.json();
-  var list = (((d && d.songResultData) || {}).result) || [];
-  var tracks = list.filter(function (s) { return s && (s.contentId || s.id) && s.name; }).map(function (s) {
-    var singers = Array.isArray(s.singers) ? s.singers : (Array.isArray(s.singerList) ? s.singerList : []);
-    var albums = Array.isArray(s.albums) ? s.albums : [];
-    var duration = Number(s.duration) || guessDuration(s);
-    // 咪咕搜索接口不返回 duration，按音质文件大小反推，避免列表显示「—」
-    return {
-      id: String(s.contentId || s.id),
-      cp: String(s.copyrightId || ''),
-      n: strip(s.name),
-      a: singers.map(function (x) { return strip(x && x.name); }).filter(Boolean).join(' / '),
-      al: strip(albums[0] && albums[0].name),
-      d: duration > 0 ? Math.round(duration) : 0,
-      s: 'migu',
-      pic: pickPic(s),
-      lrc: proxy(s.lyricUrl),
-      t: []
-    };
-  });
-  var total = Number(((d && d.songResultData) || {}).total) || tracks.length;
-  return { tracks: tracks, total: total };
+  var items = (((d && d.data) || {}).items) || [];
+  var tracks = items.map(function (it) { return it && it.song; })
+    .filter(function (s) { return s && (s.contentId || s.id) && (s.name || s.songName); })
+    .slice(0, n)
+    .map(normalizeTrack);
+  return { tracks: tracks, total: Number((d && d.data && d.data.total) || tracks.length) };
+}
+
+async function miguSearch(q, page, n) {
+  try {
+    var sw = encodeURIComponent('{"song":1}');
+    var api = 'https://app.c.nf.migu.cn/MIGUM2.0/v1.0/content/search_all.do?text=' + encodeURIComponent(q) +
+      '&pageNo=' + page + '&pageSize=' + n + '&isCopyright=1&sort=1&searchSwitch=' + sw;
+    var r = await withTimeout(fetch(api, {
+      headers: { 'User-Agent': UA, 'Referer': 'https://music.migu.cn/' }
+    }), 12000);
+    var d = await r.json();
+    var list = (((d && d.songResultData) || {}).result) || [];
+    var tracks = list.filter(function (s) { return s && (s.contentId || s.id) && s.name; })
+      .slice(0, n).map(normalizeTrack);
+    if (tracks.length) {
+      return { tracks: tracks, total: Number(((d && d.songResultData) || {}).total) || tracks.length };
+    }
+  } catch (e) { /* 主接口抖动，走备用 */ }
+  return miguSearchFallback(q, page, n);
 }
 
 async function miguUrl(id, cp, br) {
