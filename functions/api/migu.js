@@ -118,6 +118,7 @@ async function miguSearchFallback(q, page, n) {
 }
 
 async function miguSearch(q, page, n) {
+  var debug = { primary: '', fallback: '' };
   try {
     var sw = encodeURIComponent('{"song":1}');
     var api = 'https://app.c.nf.migu.cn/MIGUM2.0/v1.0/content/search_all.do?text=' + encodeURIComponent(q) +
@@ -127,13 +128,22 @@ async function miguSearch(q, page, n) {
     }), 12000);
     var d = await r.json();
     var list = (((d && d.songResultData) || {}).result) || [];
+    debug.primary = 'http=' + r.status + ' keys=' + Object.keys(d || {}).join('|') + ' len=' + list.length;
     var tracks = list.filter(function (s) { return s && (s.contentId || s.id) && s.name; })
       .slice(0, n).map(normalizeTrack);
     if (tracks.length) {
-      return { tracks: tracks, total: Number(((d && d.songResultData) || {}).total) || tracks.length };
+      return { tracks: tracks, total: Number(((d && d.songResultData) || {}).total) || tracks.length, debug: debug };
     }
-  } catch (e) { /* 主接口抖动，走备用 */ }
-  return miguSearchFallback(q, page, n);
+  } catch (e) { debug.primary = String((e && e.message) || e); /* 主接口抖动，走备用 */ }
+  try {
+    var fb = await miguSearchFallback(q, page, n);
+    debug.fallback = 'len=' + fb.tracks.length;
+    fb.debug = debug;
+    return fb;
+  } catch (e2) {
+    debug.fallback = String((e2 && e2.message) || e2);
+    return { tracks: [], total: 0, debug: debug };
+  }
 }
 
 async function miguUrl(id, cp, br) {
