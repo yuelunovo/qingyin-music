@@ -234,22 +234,6 @@ export async function onRequestGet(context) {
   var a = q.get('a') || 'search';
 
   try {
-    if (a === 'debug') {
-      var dq = encodeURIComponent((q.get('q') || 'hello').trim());
-      var urls = [
-        'https://api.bilibili.com/x/web-interface/wbi/search/type?search_type=video&keyword=' + dq + '&page=1',
-        'https://api.bilibili.com/x/web-interface/search/type?search_type=video&keyword=' + dq + '&page=1'
-      ];
-      var out = [];
-      for (var di = 0; di < urls.length; di++) {
-        try {
-          var dr = await fetch(urls[di], { headers: BH });
-          var dd = await dr.json();
-          out.push({ http: dr.status, code: dd && dd.code, msg: dd && dd.message, n: (dd && dd.data && dd.data.result && dd.data.result.length) || 0 });
-        } catch (de) { out.push({ err: String(de && de.message || de) }); }
-      }
-      return json({ endpoints: out });
-    }
     if (a === 'search') {
       var kw = (q.get('q') || '').trim();
       if (!kw) return json({ tracks: [], total: 0 });
