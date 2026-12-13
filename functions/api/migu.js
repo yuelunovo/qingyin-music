@@ -104,7 +104,7 @@ function normalizeTrack(s) {
 /* 搜索接口常把 Live/现场版排在录音室原版前；只做排序，不按版本过滤，
    用户想找 Live 时依然能往下翻到。 */
 function rankTracks(tracks, q) {
-  var first = normalize(String(q || '').trim().split(/\s+/)[0]);
+  var first = strip(String(q || '').trim().split(/\s+/)[0]).toLowerCase();
   if (!first) return tracks;
   return tracks.slice().sort(function (a, b) {
     var ae = strip(a.n) === first ? 0 : 1;
