@@ -58,7 +58,7 @@
     searchTotal: 0, searchPage: 0, searchMore: false, loadingMore: false,
     metaCache: {}, objectUrl: null, coverUrls: {}, badCovers: {}, lyrics: [], lyricIdx: -1,
     autoCache: load('qy.autocache', true), cacheRows: [],
-    immersiveOpen: false, sleepMin: 0, sleepTimer: null, cachingKey: null,
+    immersiveOpen: false, sleepMin: 0, sleepTimer: null, cachingKeys: {},
     quality: load('qy.quality', 'high'), downloading: false,
     srcFailCount: 0, srcFailKey: '', biliPlaying: null,
     lyricScale: 1, lyricOffset: 0, posterData: null, lyricFrom: '',
@@ -1197,7 +1197,7 @@
   });
   audio.addEventListener('timeupdate', function () {
     // 播放已在推进，若状态文字还停留在"加载中/缓存中"则恢复，避免卡住
-    if (S.current && !S.cachingKey && /加载中|音源失效|缓存 \d+%/.test($('#pArtist').textContent)) updatePlayerMeta();
+    if (S.current && !Object.keys(S.cachingKeys).length && /加载中|音源失效|缓存 \d+%/.test($('#pArtist').textContent)) updatePlayerMeta();
     syncProgress();
     updateLyric();
     MediaCtl.push(); // 节流推送播放进度到系统媒体控制中心
@@ -1498,14 +1498,24 @@
   }
 
   /* 缓存进度：直接显示在缓存按钮上（环形 + 百分比），pct=null 表示清除状态。
-     同时更新播放器按钮、沉浸按钮和当前列表中该曲目的行按钮。 */
-  function setCacheProgress(pct) {
-    var nodes = [$('#btnCache'), $('#imCache')];
-    if (S.current) {
-      var ck = (S.current.s || 'tencent') + ':' + S.current.id;
-      var row = $('.track-row[data-source="' + (S.current.s || 'tencent') + '"][data-id="' + ck.split(':').slice(1).join(':') + '"]');
+     v27.9.3：进度必须绑到"被缓存的那首歌 t"，不能用 S.current 定位——
+     缓存期间切歌后 S.current 已变，旧实现会把 A 的进度画到 B 的行按钮上，
+     且播放器按钮按钮显示的也是 B。现在：只有 t 就是当前播放歌时才更新播放器/
+     沉浸按钮；列表行按钮严格按 t 的 source+id 定位，互不串台。 */
+  function setCacheProgress(pct, t) {
+    var nodes = [];
+    // 播放器/沉浸按钮：只在被缓存歌就是当前播放歌时更新
+    if (t && S.current && sameTrack(t, S.current)) {
+      nodes.push($('#btnCache'), $('#imCache'));
+    }
+    // 列表行按钮：严格按被缓存歌定位（切歌不影响）
+    if (t) {
+      var src = t.s || 'tencent';
+      var row = $('.track-row[data-source="' + src + '"][data-id="' + String(t.id).replace(/"/g, '\\"') + '"]');
       if (row) nodes.push(row.querySelector('[data-act="cache"]'));
     }
+    // 没有指定 t（兼容旧调用）：仍更新播放器按钮
+    if (!t) nodes.push($('#btnCache'), $('#imCache'));
     nodes.forEach(function (btn) {
       if (!btn) return;
       var label = btn.querySelector('.cache-pct');
@@ -1530,10 +1540,13 @@
     }
     if (!S.online) { toast('离线状态无法缓存新歌曲'); return Promise.resolve(); }
     if (!silent) toast('开始缓存：' + t.n + (bili ? '（B站完整版）' : ''));
-    S.cachingKey = key;
-    setCacheProgress(0);
-    var btn = $('#btnCache');
-    if (btn) btn.classList.add('on');
+    S.cachingKeys[key] = true;
+    setCacheProgress(0, t);
+    // 缓存的是当前播放歌时，播放器按钮点亮；否则只动列表行按钮，不碰播放器
+    if (sameTrack(t, S.current)) {
+      var btn = $('#btnCache');
+      if (btn) btn.classList.add('on');
+    }
     // 歌词独立缓存：失败不影响音频；封面也并行缓存，弱网/离线秒开
     var lrcUrl = t.lrc || Source.lyricUrl(t);
     var lyricP = lrcUrl
@@ -1557,11 +1570,12 @@
         return Source.downloadSegmented(m.url, have, function (i, buf, total) {
           CacheDB.putChunks(segKey, [{ i: i, buf: buf }], total).catch(function () {});
         }, function (pct) {
-          // 进度始终直接显示在缓存按钮上（含自动缓存）；状态栏保留节流避免刷屏
-          setCacheProgress(pct);
+          // 进度绑到被缓存歌 t 的按钮上；切歌后不污染新歌的播放器/列表
+          setCacheProgress(pct, t);
           if (pct - lastPct < 4) return;
           lastPct = pct;
-          if (!silent) setStatus('缓存 ' + pct + '%');
+          // 状态栏只在被缓存歌仍是当前播放歌时才更新，避免覆盖切歌后的歌手信息
+          if (!silent && sameTrack(t, S.current)) setStatus('缓存 ' + pct + '%');
         }).then(function (res) {
           // 弱网下个别段重试仍失败：已成功的段已落库，返回信号让 UI 提示续传，
           // 不再抛 "Failed to fetch" 打断用户。
@@ -1571,10 +1585,10 @@
       });
     }).then(function (res) {
       if (res && res.partial) {
-        S.cachingKey = null;
-        setCacheProgress(null);
+        delete S.cachingKeys[key];
+        setCacheProgress(null, t);
         updatePlayerMeta();
-        setStatus('网络不稳，已保留进度 · 点缓存可续传');
+        if (sameTrack(t, S.current)) setStatus('网络不稳，已保留进度 · 点缓存可续传');
         if (!silent) toast('已保留已下载部分，联网稳定后点缓存继续');
         return;
       }
@@ -1590,13 +1604,13 @@
     }).then(function () {
       return Promise.all([lyricP, coverP, CacheDB.delChunks(segKey)]).catch(function () {});
     }).then(function () {
-      S.cachingKey = null;
-      setCacheProgress(100);
+      delete S.cachingKeys[key];
+      setCacheProgress(100, t);
       // 先反馈，再干活：容量淘汰与全量刷新不挡住这一刻的 UI
       updateCounts();
       markCachedInList(t);
-      updatePlayerMeta();
-      setTimeout(function () { setCacheProgress(null); }, 600);
+      updatePlayerMeta();  // 基于 S.current 渲染，切歌后仍是当前歌的正确信息
+      setTimeout(function () { setCacheProgress(null, t); }, 600);
       if (!silent) toast('已缓存：' + t.n);
       setTimeout(function () {
         CacheDB.trim().then(function () { return refreshCache(); }).then(function () {
@@ -1605,8 +1619,8 @@
         }).catch(function () {});
       }, 0);
     }).catch(function (e) {
-      S.cachingKey = null;
-      setCacheProgress(null);
+      delete S.cachingKeys[key];
+      setCacheProgress(null, t);
       updatePlayerMeta();
       // 弱网下段已部分落库，提示可续传而非笼统失败
       if (!silent) toast('缓存中断：' + friendlyErr(e) + '，已下载部分可续传');
