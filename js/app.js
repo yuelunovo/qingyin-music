@@ -20,6 +20,19 @@
     clearTimeout(toast._t);
     toast._t = setTimeout(function () { el.classList.remove('show'); }, 2400);
   }
+  /* 把浏览器底层英文网络错误翻成中文。极弱网下 fetch 抛 "Failed to fetch"，
+     用户看到的应是"网络不稳"而不是英文异常，避免制造"又坏了"的错觉。 */
+  function friendlyErr(e) {
+    var m = String((e && e.message) || e || '').trim();
+    if (!m) return '网络不稳，请稍后重试';
+    if (/failed to fetch|networkerror|network request failed|load failed|fetch failed/i.test(m)) return '网络暂时不稳';
+    if (/timeout|超时|aborted|abort/i.test(m)) return '连接超时，网络恢复后重试';
+    if (/^http\s*5\d\d/i.test(m)) return '服务暂时不可用，请稍后重试';
+    if (/^http\s*4\d\d/i.test(m)) return '资源暂时不可用';
+    if (/^\[object/i.test(m)) return '网络暂时不稳';
+    return m;
+  }
+  window.QYFriendlyErr = friendlyErr; // 供弱网探针验证文案映射
   function load(key, fallback) {
     try { var v = localStorage.getItem(key); return v == null ? fallback : JSON.parse(v); }
     catch (e) { return fallback; }
@@ -427,7 +440,7 @@
       $('#searchSpinner').hidden = true;
       S.searching = false;
       renderSearch();
-      toast('网络搜索失败：' + (err.message || '未知错误') + (S.results.length ? '，已显示缓存结果' : ''));
+      toast('网络搜索失败：' + friendlyErr(err) + (S.results.length ? '，已显示缓存结果' : ''));
     });
   }
 
@@ -494,7 +507,7 @@
         });
       }).catch(function (e) {
         if (S.current !== track) return;
-        toast(e.message || '无法获取播放地址');
+        toast(friendlyErr(e) + '，无法获取播放地址');
         setStatus('音源不可用');
       });
     }).catch(function () {
@@ -505,7 +518,7 @@
         audio.play().catch(function () { toast('播放失败，点击播放重试'); });
       }).catch(function (e) {
         if (S.current !== track) return;
-        toast(e.message || '无法获取播放地址');
+        toast(friendlyErr(e) + '，无法获取播放地址');
         setStatus('音源不可用');
       });
     });
@@ -550,7 +563,7 @@
       }
       toast('已切换B站完整版：' + (m.title || track.n).slice(0, 24));
     }).catch(function (e) {
-      toast('B站未找到可用完整版：' + (e.message || '未知错误'));
+      toast('B站未找到可用完整版：' + friendlyErr(e));
       setStatus('');
     });
   }
@@ -1030,9 +1043,22 @@
           if (silent || pct - lastPct < 4) return;
           lastPct = pct;
           setStatus('缓存 ' + pct + '%');
-        }).then(function () { return CacheDB.getChunks(segKey); });
+        }).then(function (res) {
+          // 弱网下个别段重试仍失败：已成功的段已落库，返回信号让 UI 提示续传，
+          // 不再抛 "Failed to fetch" 打断用户。
+          if (res && res.failed && res.failed.length) return { partial: true, failed: res.failed };
+          return CacheDB.getChunks(segKey);
+        });
       });
-    }).then(function (rows) {
+    }).then(function (res) {
+      if (res && res.partial) {
+        S.cachingKey = null;
+        updatePlayerMeta();
+        setStatus('网络不稳，已保留进度 · 点缓存可续传');
+        if (!silent) toast('已保留已下载部分，联网稳定后点缓存继续');
+        return;
+      }
+      var rows = res;
       if (!rows || !rows.length) throw new Error('分段缓存为空');
       var blob = new Blob(rows.map(function (r) { return r.buf; }), { type: 'audio/mpeg' });
       if (blob.size < 10000) throw new Error('音频内容异常');
@@ -1059,7 +1085,7 @@
       S.cachingKey = null;
       updatePlayerMeta();
       // 弱网下段已部分落库，提示可续传而非笼统失败
-      if (!silent) toast('缓存中断：' + (e.message || '网络不稳') + '，下次可续传');
+      if (!silent) toast('缓存中断：' + friendlyErr(e) + '，已下载部分可续传');
     });
   }
 
@@ -1569,7 +1595,7 @@
     }).then(function () {
       toast('下载完成：' + t.n);
     }).catch(function (e) {
-      toast('下载失败：' + (e.message || '音源不可用'));
+      toast('下载失败：' + friendlyErr(e));
     }).then(function () {
       S.downloading = false;
       btn.disabled = false; btn.textContent = '下载';

@@ -136,21 +136,27 @@
 
   /* 带超时 + 指数退避重试的 fetch。弱网下单次 fetch 抛 "Failed to fetch"
      往往是抖动而非真断网，重试 2~3 次可救回大量误报。返回 Response。 */
-  function fetchRetry(url, opts, tries) {
+  function fetchRetry(url, opts, tries, timeout, backoff) {
     opts = opts || {};
     tries = tries || NET.tries;
-    var last;
+    timeout = timeout || NET.timeout;
+    backoff = backoff || NET.backoff;
     function attempt(i) {
-      return withTimeout(fetch(url, opts), NET.timeout, '网络超时').then(function (r) {
-        if (!r.ok && r.status !== 206) throw new Error('HTTP ' + r.status);
+      return withTimeout(fetch(url, opts), timeout, '网络超时').then(function (r) {
+        if (!r.ok && r.status !== 206) {
+          var err = new Error('HTTP ' + r.status);
+          err.status = r.status;
+          throw err;
+        }
         return r;
       }).catch(function (e) {
-        last = e;
         if (i >= tries) throw e;
         // 408/429/5xx 与网络错误才重试；4xx（如 404 无音源）不浪费时间
         var status = e && e.status;
         if (status && status >= 400 && status < 500 && status !== 408 && status !== 429) throw e;
-        return sleep(NET.backoff * i).then(function () { return attempt(i + 1); });
+        // 退避随次数递增并加抖动，极弱网下避免重试扎堆再次撞上拥塞
+        var wait = Math.min(6000, backoff * Math.pow(1.8, i - 1)) + Math.random() * 250;
+        return sleep(wait).then(function () { return attempt(i + 1); });
       });
     }
     return attempt(1);
@@ -159,7 +165,7 @@
   /* 探测音频总长度与是否支持 Range。返回 {total, ranged}。
      支持 Range 才能分段续传；不支持则退回整首下载。 */
   function probeRange(url) {
-    return fetchRetry(url, { headers: { Range: 'bytes=0-0' }, cache: 'no-store' }, 2)
+    return fetchRetry(url, { headers: { Range: 'bytes=0-0' }, cache: 'no-store' }, 4, 12000, 900)
       .then(function (r) {
         var cr = r.headers.get('Content-Range') || '';
         var m = cr.match(/bytes\s+0-0\/(\d+)/i);
@@ -178,7 +184,7 @@
     return probeRange(url).then(function (info) {
       if (!info.ranged || !info.total) {
         // 不支持 Range：退回整首流式下载，仍按固定段回调，便于统一落库
-        return downloadOne(url, function (pct) { if (onProgress) onProgress(pct); }).then(function (blob) {
+        return downloadOne(url, function (pct) { if (onProgress) onProgress(pct); }, 5, 120000, 1000).then(function (blob) {
           return blobBuffer(blob).then(function (buf) {
             var size = NET.partSize, n = Math.ceil(buf.byteLength / size);
             for (var i = 0; i < n; i++) {
@@ -197,22 +203,30 @@
       });
       if (onProgress) onProgress(Math.round(got / info.total * 100));
       var chain = Promise.resolve();
+      var failed = [];
       for (var i = 0; i < count; i++) {
         (function (idx) {
           if (done[idx]) return;
           chain = chain.then(function () {
             var start = idx * size, end = Math.min(start + size, info.total) - 1;
-            return fetchRetry(url, { headers: { Range: 'bytes=' + start + '-' + end }, cache: 'no-store' })
+            // 弱网下单段重试仍失败：吞掉错误、记下段号继续下一段；
+            // 已成功的段已落库，UI 下次可只补失败段，不再整首重来、也不弹 Failed to fetch。
+            return fetchRetry(url,
+              { headers: { Range: 'bytes=' + start + '-' + end }, cache: 'no-store' },
+              5, 30000, 900)
               .then(function (r) { return r.arrayBuffer(); })
               .then(function (buf) {
+                if (!buf || buf.byteLength < 1) throw new Error('空段');
                 if (onPart) onPart(idx, buf, info.total);
                 got += buf.byteLength;
                 if (onProgress) onProgress(Math.round(got / info.total * 100));
-              });
+              }).catch(function () { failed.push(idx); });
           });
         })(i);
       }
-      return chain.then(function () { return { total: info.total, parts: count }; });
+      return chain.then(function () {
+        return { total: info.total, parts: count, failed: failed };
+      });
     });
   }
 
@@ -257,13 +271,15 @@
   }
 
   /* 单次下载：流式读 Blob，硬超时防挂死，进度按 3% 节流 */
-  function downloadOne(url, onProgress) {
+  function downloadOne(url, onProgress, tries, timeout, backoff) {
     var controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
-    var timer = setTimeout(function () { if (controller) controller.abort(); }, 60000);
+    var t = timeout || 60000, n = tries || 3;
+    var timer = setTimeout(function () { if (controller) controller.abort(); }, (t + 8000) * n);
     function done() { clearTimeout(timer); }
     var opts = { mode: 'cors', cache: 'no-store' };
     if (controller) opts.signal = controller.signal;
-    return fetch(url, opts).then(function (r) {
+    // 整首下载也必须走重试；此前裸 fetch 一遇弱网抖动就抛 "Failed to fetch"
+    return fetchRetry(url, opts, tries || 3, timeout || 60000, backoff).then(function (r) {
       if (!r.ok && r.status !== 206) throw new Error('下载失败 ' + r.status);
       var total = Number(r.headers.get('Content-Length')) || 0;
       if (!r.body || !onProgress) return r.blob().then(function (b) { done(); return b; }, function (e) { done(); throw e; });
