@@ -34,9 +34,15 @@ async function neteaseLyric(id) {
    偶发返回 data=null（上游限流），调用方会回退 auto。 */
 async function kuwoLyric(id) {
   var u = 'https://m.kuwo.cn/newh5/singles/songinfoandlrc?musicId=' + encodeURIComponent(id);
-  var r = await fetch(u, { headers: { 'User-Agent': UA, 'Referer': 'https://www.kuwo.cn/' } });
-  var d = await r.json();
-  var list = (d && d.data && d.data.lrclist) || [];
+  // 酷我 H5 偶发返回 data=null（约 1/4 概率），重试一次消除抖动
+  var list = [];
+  for (var attempt = 0; attempt < 2 && !list.length; attempt++) {
+    try {
+      var r = await fetch(u, { headers: { 'User-Agent': UA, 'Referer': 'https://www.kuwo.cn/' } });
+      var d = await r.json();
+      list = (d && d.data && d.data.lrclist) || [];
+    } catch (e) { /* 重试 */ }
+  }
   if (!list.length) return '';
   return list.map(function (x) {
     var sec = Number(x.time) || 0;
@@ -99,7 +105,6 @@ export async function onRequestGet(context) {
   var artist = (url.searchParams.get('a') || '').trim();
   var headers = {
     'Content-Type': 'text/plain; charset=utf-8',
-    'Cache-Control': 'public, max-age=86400',
     'Access-Control-Allow-Origin': '*'
   };
   try {
@@ -108,9 +113,13 @@ export async function onRequestGet(context) {
     else if (server === 'kuwo' && id) text = await kuwoLyric(id);
     else if (server === 'tencent' && id) text = await tencentLyric(id);
     else if (server === 'auto' && name) text = await matchAndLyric(name, artist);
+    // 关键：只有拿到歌词才允许 CDN 长缓存。空响应若被缓存 24h，
+    // 上游一次抖动会让所有用户一天都看不到歌词（酷我 H5 偶发返回 null）。
+    headers['Cache-Control'] = text ? 'public, max-age=86400' : 'no-store';
     return new Response(text, { headers: headers });
   } catch (e) {
     // 空文本让前端回退到 Meting，不把错误暴露给用户
+    headers['Cache-Control'] = 'no-store';
     return new Response('', { headers: headers });
   }
 }
