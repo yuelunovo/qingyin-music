@@ -49,6 +49,7 @@
 
   var S = {
     view: 'discover', library: [], charts: {}, lastList: [], query: '',
+    hotChart: null, chartAt: 0,
     current: null, queue: [], index: -1, playing: false,
     shuffle: load('qy.shuffle', false), repeat: load('qy.repeat', 'all'),
     favorites: load('qy.favorites', []), recent: load('qy.recent', []),
@@ -143,9 +144,44 @@
     renderDiscover();
   }
 
+  /* 本周热榜：ISO 周标识作缓存键，一周只抓一次；抓不到就回落本地曲库快照 */
+  function weekKey(d) {
+    d = d || new Date();
+    var t = new Date(Date.UTC(d.getFullYear(), d.getMonth(), d.getDate()));
+    var day = t.getUTCDay() || 7;
+    t.setUTCDate(t.getUTCDate() + 4 - day);
+    var y0 = new Date(Date.UTC(t.getUTCFullYear(), 0, 1));
+    var wk = Math.ceil(((t - y0) / 86400000 + 1) / 7);
+    return t.getUTCFullYear() + '-W' + String(wk).padStart(2, '0');
+  }
+  function loadWeeklyChart() {
+    var wk = weekKey();
+    var cached = load('qy.weekchart', null);
+    if (cached && cached.week === wk && cached.tracks && cached.tracks.length) {
+      S.hotChart = cached.tracks;
+      S.chartAt = cached.at || Date.now();
+      return Promise.resolve('cache');
+    }
+    return fetch('/api/chart?limit=12', { cache: 'no-store' }).then(function (r) {
+      if (!r.ok) throw new Error('HTTP ' + r.status);
+      return r.json();
+    }).then(function (d) {
+      var tracks = (d && d.tracks) || [];
+      if (!tracks.length) throw new Error('empty chart');
+      S.hotChart = tracks;
+      S.chartAt = d.at || Date.now();
+      save('qy.weekchart', { week: wk, at: S.chartAt, tracks: tracks });
+      return 'network';
+    }).catch(function () {
+      S.hotChart = null; // 渲染时回退本地曲库快照
+      return 'fallback';
+    });
+  }
+  window.QYChart = { load: loadWeeklyChart, weekKey: weekKey };
+
   function renderDiscover() {
     var v = $('#view');
-    var hot = S.library.slice(0, 12);
+    var hot = (S.hotChart && S.hotChart.length) ? S.hotChart.slice(0, 12) : S.library.slice(0, 12);
     S.lastList = hot;
     var recent = S.recent.slice(0, 5);
     v.innerHTML =
@@ -162,7 +198,9 @@
           '<div class="stat"><b>' + S.cacheRows.length + '</b><span>首已缓存</span></div>' +
         '</div>' +
       '</div>' +
-      '<div class="section"><div class="section-head"><h2>热门推荐<small>仅作断网时的少量推荐 · 不是曲库上限</small></h2></div>' +
+      '<div class="section"><div class="section-head"><h2>热门推荐<small>' +
+        (S.hotChart ? '本周热榜 · 每周一更新 · ' + new Date(S.chartAt).toLocaleDateString('zh-CN') : '仅作断网时的少量推荐 · 不是曲库上限') +
+        '</small></h2></div>' +
         trackList(hot) + '</div>' +
       (recent.length ? '<div class="section"><div class="section-head"><h2>最近播放</h2>' +
         '<button class="more" data-goto="recent">查看全部 →</button></div>' + trackList(recent) + '</div>' : '') +
@@ -1782,6 +1820,7 @@
     updateNet();
     probeNetwork();
     renderView();
+    loadWeeklyChart().then(function () { if (S.view === 'discover') renderView(); });
 
     S.libReady = fetch('data/library.json', { cache: 'force-cache' }).then(function (r) {
       if (!r.ok) throw new Error('HTTP ' + r.status);
