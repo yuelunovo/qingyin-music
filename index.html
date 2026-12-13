@@ -10,7 +10,7 @@
    用户会一直跑旧代码（改了像没改）。navigate 走网络优先，本段 inline 脚本
    每次都能拿到最新，发现 SW shell 缓存版本落后就强制注销+清缓存+重载一次。 */
 (function(){
-  var APP_VER = '27.9.1';
+  var APP_VER = '27.9.2';
   window.APP_VER = APP_VER;   // 供左下角版本号显示复用，单一数据源
   if (!('serviceWorker' in navigator)) return;
   try {
@@ -34,7 +34,7 @@
 })();
 </script>
 <link rel="manifest" href="manifest.webmanifest">
-<link rel="stylesheet" href="css/style.css?v=27.9.1">
+<link rel="stylesheet" href="css/style.css?v=27.9.2">
 <title>轻音 · 免费听歌</title>
 </head>
 <body>
@@ -88,7 +88,7 @@
     <div class="side-foot">
       <div class="net-chip" id="netChip"><span class="net-dot"></span><span id="netText">在线</span></div>
       <p class="side-note">免费 · 免登录 · 高质</p>
-      <p class="ver-line">版本 v<span class="ver-num">27.9.1</span></p>
+      <p class="ver-line">版本 v<span class="ver-num">27.9.2</span></p>
     </div>
   </aside>
 
@@ -246,7 +246,7 @@
   </footer>
 </div>
 
-<span class="ver-float" id="verFloat" aria-hidden="true">v27.9.1</span>
+<span class="ver-float" id="verFloat" aria-hidden="true">v27.9.2</span>
 
 <div class="toast" id="toast" role="status" aria-live="polite"></div>
 
@@ -255,13 +255,13 @@
    本地 / HTTP 部署留空即可，缓存会直连音源。 */
 window.QINGYIN_CACHE_WORKER = 'https://cache.yuelunovo.dpdns.org/';
 </script>
-<script src="js/source.js?v=27.9.1"></script>
-<script src="js/db.js?v=27.9.1"></script>
-<script src="js/app.js?v=27.9.1"></script>
+<script src="js/source.js?v=27.9.2"></script>
+<script src="js/db.js?v=27.9.2"></script>
+<script src="js/app.js?v=27.9.2"></script>
 <script>
 /* 版本号显示：桌面侧栏 .ver-num 与移动端 .ver-float 统一从 APP_VER 读取 */
 (function () {
-  var v = 'v' + (window.APP_VER || '27.9.1');
+  var v = 'v' + (window.APP_VER || '27.9.2');
   var num = document.querySelector('.ver-num');
   if (num) num.textContent = v.slice(1);
   var fl = document.getElementById('verFloat');

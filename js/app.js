@@ -201,11 +201,19 @@
 
   function renderView() {
     var v = $('#view');
-    if (S.view === 'search') return renderSearch();
-    if (S.view === 'favorites') return renderList('我的收藏', S.favorites, '收藏你喜欢的歌曲，本地保存，无需登录。', true);
-    if (S.view === 'offline') return renderOffline();
-    if (S.view === 'recent') return renderList('最近播放', S.recent, '最近听过的歌曲会记录在这里。', false);
-    renderDiscover();
+    // 点歌后 play() 会调本函数整页重建 innerHTML。.view 带 scroll-behavior:smooth，
+    // 重建时浏览器滚动锚定会把视口乱跳（实测从发现页底部跳到"最近播放"板块）。
+    // 这里在重建前后保持原滚动位置；切视图归零由 setView() 统一负责，互不干扰。
+    var keepTop = v.scrollTop;
+    var prevBehavior = v.style.scrollBehavior;
+    v.style.scrollBehavior = 'auto';
+    if (S.view === 'search') renderSearch();
+    else if (S.view === 'favorites') renderList('我的收藏', S.favorites, '收藏你喜欢的歌曲，本地保存，无需登录。', true);
+    else if (S.view === 'offline') renderOffline();
+    else if (S.view === 'recent') renderList('最近播放', S.recent, '最近听过的歌曲会记录在这里。', false);
+    else renderDiscover();
+    v.scrollTop = keepTop;
+    v.style.scrollBehavior = prevBehavior;
   }
 
   /* 本周热榜：ISO 周标识作缓存键，一周只抓一次；抓不到就回落本地曲库快照 */

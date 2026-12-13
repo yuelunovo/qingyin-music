@@ -140,7 +140,9 @@ svg{width:20px;height:20px;fill:none;stroke:currentColor;stroke-width:1.8;stroke
 .mnav{white-space:nowrap;padding:6px 11px;border-radius:99px;color:var(--muted);font-size:12px}
 .mnav.active{background:var(--accent-soft);color:var(--accent)}
 
-.view{flex:1;min-height:0;height:0;overflow-y:auto;overflow-x:hidden;padding:26px 26px 40px;scroll-behavior:smooth;-webkit-overflow-scrolling:touch;touch-action:pan-y;overscroll-behavior:contain}
+/* v27.9.2: 去掉 scroll-behavior:smooth。点歌时 play() 会整页重建 innerHTML，
+   smooth 与浏览器滚动锚定叠加会把视口乱跳到"最近播放"板块。列表滚动改为即时，最稳。 */
+.view{flex:1;min-height:0;height:0;overflow-y:auto;overflow-x:hidden;padding:26px 26px 40px;-webkit-overflow-scrolling:touch;touch-action:pan-y;overscroll-behavior:contain}
 .section{margin-bottom:34px}
 .section-head{display:flex;align-items:baseline;justify-content:space-between;gap:12px;margin:0 0 15px}
 .section-head h2{margin:0;font-size:19px;font-weight:650;letter-spacing:-.3px}
