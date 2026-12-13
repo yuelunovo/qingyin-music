@@ -207,6 +207,43 @@
   window.QYChart = { load: loadWeeklyChart, weekKey: weekKey };
   window.QYCacheTest = { cacheKey: cacheKey, isCached: isCached, thumbUrl: thumbUrl, getCoverUrl: coverUrl };
 
+  /* ---------------- 主题 ----------------
+     只切换 html[data-theme]，CSS 里用变量覆盖配色；不重建 DOM，正在播放不受影响。 */
+  var THEMES = [
+    { id: 'default',  name: '墨绿', swatch: '#57c7a3', bg: '#0b0e11' },
+    { id: 'midnight', name: '午夜蓝', swatch: '#5b9cff', bg: '#080d18' },
+    { id: 'sunset',   name: '暖橙',   swatch: '#ff9c5b', bg: '#140d0a' },
+    { id: 'violet',   name: '紫罗兰', swatch: '#b98cff', bg: '#0d0a16' },
+    { id: 'light',    name: '浅色',   swatch: '#159a78', bg: '#f4f6f5' },
+    { id: 'contrast', name: '高对比', swatch: '#4dffd0', bg: '#000000' }
+  ];
+  function applyTheme(name) {
+    var t = THEMES.some(function (x) { return x.id === name; }) ? name : 'default';
+    document.documentElement.setAttribute('data-theme', t === 'default' ? '' : t);
+    var meta = document.querySelector('meta[name="theme-color"]');
+    if (meta) {
+      var cur = THEMES.filter(function (x) { return x.id === t; })[0];
+      meta.setAttribute('content', cur ? cur.bg : '#0b0e11');
+    }
+    save('qy.theme', t);
+    var btns = document.querySelectorAll('[data-theme-opt]');
+    for (var i = 0; i < btns.length; i++) {
+      var b = btns[i];
+      var on = b.getAttribute('data-theme-opt') === t;
+      b.classList.toggle('on', on);
+      b.setAttribute('aria-pressed', on ? 'true' : 'false');
+    }
+  }
+  function themeHTML() {
+    return '<div class="section"><div class="section-head"><h2>外观主题<small>点击即换 · 自动记住</small></h2></div>' +
+      '<div class="theme-list">' + THEMES.map(function (t) {
+        return '<button class="theme-opt" data-theme-opt="' + t.id + '" aria-pressed="false" title="' + esc(t.name) + '">' +
+          '<span class="theme-swatch" style="background:' + t.bg + '"><i style="background:' + t.swatch + '"></i></span>' +
+          '<span>' + esc(t.name) + '</span></button>';
+      }).join('') + '</div></div>';
+  }
+  window.QYTheme = { list: THEMES, apply: applyTheme, current: function () { return load('qy.theme', 'default'); } };
+
   function renderDiscover() {
     var v = $('#view');
     var hot = (S.hotChart && S.hotChart.length) ? S.hotChart.slice(0, 12) : S.library.slice(0, 12);
@@ -233,6 +270,7 @@
       (recent.length ? '<div class="section"><div class="section-head"><h2>最近播放</h2>' +
         '<button class="more" data-goto="recent">查看全部 →</button></div>' + trackList(recent) + '</div>' : '') +
       dnaHTML() +
+      themeHTML() +
       '<div class="section"><div class="section-head"><h2>关于轻音 · 快捷键</h2></div>' +
         '<div class="about-grid"><p style="color:var(--muted);font-size:12px;margin:0;max-width:60ch">' +
         '页面不到 100KB，无框架、无追踪。所有歌曲都通过公开接口实时搜索，没有热门/小众的差别；' +
@@ -250,6 +288,15 @@
     if (dnaPoster) dnaPoster.onclick = openProfilePoster;
     var goto = $('[data-goto="recent"]');
     if (goto) goto.onclick = function () { setView('recent'); };
+    var themeBtns = v.querySelectorAll('[data-theme-opt]');
+    for (var ti = 0; ti < themeBtns.length; ti++) {
+      (function (b) {
+        b.onclick = function () {
+          applyTheme(b.getAttribute('data-theme-opt'));
+          toast('已切换主题：' + b.textContent.trim());
+        };
+      })(themeBtns[ti]);
+    }
     bindList(v);
   }
 
@@ -1887,6 +1934,7 @@
     syncPlayState();
     syncQualityUI();
     updateSleepBtn();
+    applyTheme(load('qy.theme', 'default'));
     bindEvents();
     MediaCtl.bind();
     updateNet();
