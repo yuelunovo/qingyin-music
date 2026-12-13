@@ -186,7 +186,8 @@ async function miguUrl(id, cp, br) {
       var d = decrypt(buf);
       attempts.push(order[i] + ':http=' + r.status + ' len=' + b.length +
         ' head=' + Array.prototype.slice.call(b, 0, 4).join(',') +
-        ' code=' + (d && d.code) + ' info=' + (d && d.info));
+        ' code=' + (d && d.code) + ' info=' + (d && d.info) +
+        ' json=' + JSON.stringify(d || {}).slice(0, 320));
       if (d && d.code === '000000' && d.data && d.data.url) {
         return { url: safe(d.data.url), br: { PQ: 128000, HQ: 320000, SQ: 999000 }[order[i]] || 128000 };
       }
