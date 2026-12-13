@@ -1,5 +1,6 @@
 /* 轻音 Service Worker — 静态资源缓存，弱网与离线秒开 */
-var CACHE = 'qingyin-shell-v23';
+var CACHE = 'qingyin-shell-v24';
+var IMG_CACHE = 'qingyin-covers-v24';
 var SHELL = [
   './', './index.html', './manifest.webmanifest', './icon.svg',
   './css/style.css', './js/source.js', './js/db.js', './js/app.js',
@@ -16,7 +17,9 @@ self.addEventListener('install', function (e) {
 
 self.addEventListener('activate', function (e) {
   e.waitUntil(caches.keys().then(function (keys) {
-    return Promise.all(keys.filter(function (k) { return k !== CACHE; }).map(function (k) { return caches.delete(k); }));
+    return Promise.all(keys.filter(function (k) {
+      return k !== CACHE && k !== IMG_CACHE;
+    }).map(function (k) { return caches.delete(k); }));
   }).then(function () { return self.clients.claim(); }));
 });
 
@@ -25,7 +28,23 @@ self.addEventListener('fetch', function (e) {
   if (req.method !== 'GET') return;
   var url = new URL(req.url);
 
-  // 音频由 IndexedDB 管理，SW 不介入；/api/ 为动态歌词接口，不能缓存住旧响应
+  // 封面图片：独立缓存池，缓存优先+后台更新。弱网下不用每次穿透到网易云官方接口。
+  // 必须在下面的 /api/ 排除规则之前处理（/api/pic 也走这里）。
+  if (/^\/api\/pic(\?|$)/i.test(url.pathname + url.search) ||
+      /\.(jpg|jpeg|png|webp|gif)(\?|$)/i.test(url.pathname)) {
+    e.respondWith(caches.open(IMG_CACHE).then(function (c) {
+      return c.match(req).then(function (hit) {
+        var net = fetch(req).then(function (r) {
+          if (r && r.ok) { var copy = r.clone(); c.put(req, copy); }
+          return r;
+        }).catch(function () { return hit; });
+        return hit || net;
+      });
+    }));
+    return;
+  }
+
+  // 音频由 IndexedDB 管理，SW 不介入；动态 /api/ 接口不缓存住旧响应
   if (url.pathname.indexOf('/api/') === 0 || url.pathname.indexOf('/meting/') > -1 ||
       /audio|mp3|\.m4a/i.test(url.pathname)) return;
 
@@ -54,19 +73,5 @@ self.addEventListener('fetch', function (e) {
       return hit || net;
     }));
     return;
-  }
-
-  // 跨域封面 / 歌词：stale-while-revalidate
-  if (/\.(jpg|jpeg|png|webp|svg)(\?|$)/i.test(url.pathname) || /type=(pic|lrc)/i.test(url.search)) {
-    e.respondWith(caches.match(req).then(function (hit) {
-      var net = fetch(req).then(function (r) {
-        if (r.ok) {
-          var copy = r.clone();
-          caches.open(CACHE).then(function (c) { c.put(req, copy); });
-        }
-        return r;
-      }).catch(function () { return hit; });
-      return hit || net;
-    }));
   }
 });

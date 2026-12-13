@@ -2,8 +2,9 @@
 (function (global) {
   'use strict';
   var DB_NAME = 'qingyin-cache-v1';
-  var VERSION = 1;
-  var STORES = ['tracks', 'covers', 'lyrics', 'search'];
+  var VERSION = 2;
+  // chunks：音频分段缓存，弱网下逐段下载+断点续传，避免整首下载超时失败
+  var STORES = ['tracks', 'covers', 'lyrics', 'search', 'chunks'];
   var db = null;
 
   function open() {
@@ -62,6 +63,49 @@
             var store = t.objectStore('tracks');
             doomed.forEach(function (id) { store.delete(id); });
             t.oncomplete = function () { resolve(doomed.length); };
+            t.onerror = function () { reject(t.error); };
+          });
+        });
+      });
+    },
+
+    /* ---------------- 分段缓存 ----------------
+       每首歌切成固定大小的段，逐段下载逐段落库；弱网断在中途，重进可续传。
+       key 形如 "netease:12345:0"，按 key 前缀聚合。 */
+    chunkKey: function (key, idx) { return key + ':' + idx; },
+
+    getChunks: function (key) {
+      return DB.all('chunks').then(function (rows) {
+        return rows.filter(function (r) { return r.id.indexOf(key + ':') === 0; })
+          .sort(function (a, b) { return a.i - b.i; });
+      });
+    },
+
+    /* 一次事务写入一段，避免每段各开一次事务在弱网/移动端卡顿 */
+    putChunks: function (key, parts, total) {
+      return open().then(function (d) {
+        return new Promise(function (resolve, reject) {
+          var t = d.transaction('chunks', 'readwrite');
+          var st = t.objectStore('chunks');
+          parts.forEach(function (p) {
+            st.put({ id: DB.chunkKey(key, p.i), i: p.i, buf: p.buf, total: total, at: Date.now() });
+          });
+          t.oncomplete = function () { resolve(); };
+          t.onerror = function () { reject(t.error); };
+          t.onabort = function () { reject(t.error); };
+        });
+      });
+    },
+
+    delChunks: function (key) {
+      return DB.getChunks(key).then(function (rows) {
+        if (!rows.length) return 0;
+        return open().then(function (d) {
+          return new Promise(function (resolve, reject) {
+            var t = d.transaction('chunks', 'readwrite');
+            var st = t.objectStore('chunks');
+            rows.forEach(function (r) { st.delete(r.id); });
+            t.oncomplete = function () { resolve(rows.length); };
             t.onerror = function () { reject(t.error); };
           });
         });

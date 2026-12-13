@@ -3,6 +3,8 @@ screenshots/
 *.pem
 chrome-profile*/
 tools/
+# 打包工程（含 node_modules 与签名密钥，不进仓库）
+packaging/
 # 系统文件
 .DS_Store
 Thumbs.db

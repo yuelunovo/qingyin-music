@@ -39,7 +39,7 @@
     current: null, queue: [], index: -1, playing: false,
     shuffle: load('qy.shuffle', false), repeat: load('qy.repeat', 'all'),
     favorites: load('qy.favorites', []), recent: load('qy.recent', []),
-    online: navigator.onLine !== false, searchSeq: 0, searching: false, fromCache: false,
+    online: navigator.onLine !== false, weakNet: false, searchSeq: 0, searching: false, fromCache: false,
     searchTotal: 0, searchPage: 0, searchMore: false, loadingMore: false,
     metaCache: {}, objectUrl: null, coverUrls: {}, lyrics: [], lyricIdx: -1,
     autoCache: load('qy.autocache', true), cacheRows: [],
@@ -577,6 +577,11 @@
     var big = $('#imCoverImg'), bph = $('#imCoverPh');
     if (u) {
       if (small.getAttribute('src') !== u) {
+        // 弱网下图片可能失败：onerror 降级为纯色占位，不留破图
+        small.onerror = big.onerror = function () {
+          small.hidden = true; ph.hidden = false; big.hidden = true; bph.hidden = false;
+          $('#imBg').style.backgroundImage = '';
+        };
         small.src = u; big.src = u;
         $('#imBg').style.backgroundImage = 'url("' + String(u).replace(/"/g, '%22') + '")';
       }
@@ -617,9 +622,15 @@
     if (!t) return;
     var u = coverUrl(t);
     setCoverImage(u);
+    // 封面一显示就后台缓存到 IndexedDB：弱网/离线下次秒开，不依赖 SW 是否留存
+    var ck = (t.s || 'tencent') + ':' + t.id;
+    if (u && S.online && !/^blob:/.test(S.coverUrls[ck] || '')) cacheCover(t);
     // 拿到元数据后再刷新封面
     if (!u && S.online) meta(t).then(function () {
-      if (S.current === t) { var u2 = coverUrl(t); if (u2) setCoverImage(u2); }
+      if (S.current === t) {
+        var u2 = coverUrl(t);
+        if (u2) { setCoverImage(u2); cacheCover(t); }
+      }
     }).catch(function () {});
   }
 
@@ -719,16 +730,18 @@
   audio.addEventListener('error', function () {
     if (!audio.src) return;
     var src = audio.src;
-    // 熔断：同一地址连续失败超过 2 次就停止，避免带时效签名的 B站 URL 失效后
-    // error→meta→biliMeta→新B站URL→再error 的死循环（日志里同一 URL 反复 403/567）。
+    // 熔断：同一地址连续失败超过阈值就停止，避免带时效签名的 B站 URL 失效后
+    // error→meta→biliMeta→新B站URL→再error 的死循环。弱网给更多重试次数+退避，
+    // 但真断网（offline 事件，S.online=false）仍立即停，避免无谓重试。
     if (S.srcFailKey === src) S.srcFailCount++;
     else { S.srcFailKey = src; S.srcFailCount = 1; }
-    if (S.srcFailCount > 2 || !S.online) {
+    var maxTry = S.weakNet ? 4 : 2;
+    if (S.srcFailCount > maxTry || !S.online) {
       S.playing = false; syncPlayState();
-      setStatus('音源不可用');
+      setStatus(S.online ? '音源暂不可用，稍后重试' : '离线 · 该歌曲未缓存');
       return;
     }
-    setStatus('音源失效，正在重试 ' + S.srcFailCount + '/2…');
+    setStatus('网络/音源重试 ' + S.srcFailCount + '/' + maxTry + '…');
     if (!S.current) return;
     var t = S.current;
     setTimeout(function () {
@@ -740,9 +753,9 @@
       task.then(function (m) {
         if (S.current !== t) return;
         audio.src = m.url;
-        audio.play().catch(function () { setStatus('音源不可用'); });
-      }).catch(function () { setStatus('音源不可用'); });
-    }, 700);
+        audio.play().catch(function () { setStatus('音源暂不可用，稍后重试'); });
+      }).catch(function () { setStatus('音源暂不可用，稍后重试'); });
+    }, S.weakNet ? 1200 * S.srcFailCount : 700);  // 弱网指数退避，给网络恢复时间
   });
 
   /* 真正开始播放后恢复状态文字（清除"加载中…"）；并延迟自动缓存 */
@@ -995,25 +1008,40 @@
     S.cachingKey = key;
     var btn = $('#btnCache');
     if (btn) btn.classList.add('on');
-    // 歌词地址独立构造：音源解析失败也不影响歌词缓存
+    // 歌词独立缓存：失败不影响音频；封面也并行缓存，弱网/离线秒开
     var lrcUrl = t.lrc || Source.lyricUrl(t);
     var lyricP = lrcUrl
       ? fetchLyricText(t, lrcUrl).then(function (text) {
           if (text) return CacheDB.put('lyrics', { id: key, text: text, at: Date.now() });
         }).catch(function () {})
       : Promise.resolve();
+    var coverP = cacheCover(t);
+
+    // 分段 key 带音质维度：换音质后不复用旧码率的段
+    var segKey = key + '#' + S.quality;
     var lastPct = -1;
     return meta(t).then(function (m) {
-      // 音频与歌词并行缓存：歌词失败不影响音频缓存成功
-      var audioP = Source.download(m.url, function (pct) {
-        if (silent || pct - lastPct < 5) return;
-        lastPct = pct;
-        setStatus('缓存 ' + pct + '%');
+      // 已有段先续传；逐段 Range 下载并立即落库，中断重进不会从头来
+      return CacheDB.getChunks(segKey).then(function (rows) {
+        var have = rows.map(function (r) { return r.i; });
+        return Source.downloadSegmented(m.url, have, function (i, buf, total) {
+          CacheDB.putChunks(segKey, [{ i: i, buf: buf }], total).catch(function () {});
+        }, function (pct) {
+          if (silent || pct - lastPct < 4) return;
+          lastPct = pct;
+          setStatus('缓存 ' + pct + '%');
+        }).then(function () { return CacheDB.getChunks(segKey); });
       });
-      return Promise.all([audioP, lyricP]).then(function (r) { return r[0]; });
-    }).then(function (blob) {
+    }).then(function (rows) {
+      if (!rows || !rows.length) throw new Error('分段缓存为空');
+      var blob = new Blob(rows.map(function (r) { return r.buf; }), { type: 'audio/mpeg' });
       if (blob.size < 10000) throw new Error('音频内容异常');
-      return CacheDB.put('tracks', { id: key, meta: { id: t.id, n: t.n, a: t.a, al: t.al, d: t.d, s: t.s || 'tencent' }, blob: blob, at: Date.now() });
+      return CacheDB.put('tracks', {
+        id: key, meta: { id: t.id, n: t.n, a: t.a, al: t.al, d: t.d, s: t.s || 'tencent' },
+        blob: blob, at: Date.now(), q: S.quality
+      }).then(function () { return blob; });
+    }).then(function () {
+      return Promise.all([lyricP, coverP, CacheDB.delChunks(segKey)]).catch(function () {});
     }).then(function () {
       S.cachingKey = null;
       // 先反馈，再干活：容量淘汰与全量刷新不挡住这一刻的 UI
@@ -1030,8 +1058,29 @@
     }).catch(function (e) {
       S.cachingKey = null;
       updatePlayerMeta();
-      if (!silent) toast('缓存失败：' + (e.message || '音源不可用'));
+      // 弱网下段已部分落库，提示可续传而非笼统失败
+      if (!silent) toast('缓存中断：' + (e.message || '网络不稳') + '，下次可续传');
     });
+  }
+
+  /* 封面缓存：图片存 IndexedDB covers store，弱网/离线时 coverUrl 直接返回本地 blob URL。
+     SW 也有一层缓存，双保险；这里存 DB 是为了 SW 被清理后仍能秒开。 */
+  /* 封面持久化：不重复发网络请求（弱网下省流量），优先从 Service Worker 的图片缓存
+     复用已加载的 Response 写入 IndexedDB；SW 缓存未命中时才 fetch 一次。
+     这样图片缓存有三层：内存 blob URL → IndexedDB → SW HTTP 缓存。 */
+  function cacheCover(t) {
+    var u = coverUrl(t);
+    var key = (t.s || 'tencent') + ':' + t.id;
+    if (!u || /^blob:/.test(u) || /^blob:/.test(S.coverUrls[key] || '')) return Promise.resolve();
+    function persist(b) {
+      if (!b || b.size < 100) return;
+      return CacheDB.put('covers', { id: key, blob: b, at: Date.now() }).then(function () {
+        S.coverUrls[key] = URL.createObjectURL(b);
+      });
+    }
+    // force-cache：优先命中 SW/HTTP 缓存，弱网下不重复穿透到源站
+    return Source.fetchRetry(u, { cache: 'force-cache' }, 2)
+      .then(function (r) { return r.blob(); }).then(persist).catch(function () {});
   }
 
   /* ---------------- 事件绑定 ---------------- */
@@ -1484,7 +1533,18 @@
     var key = (t.s || 'tencent') + ':' + t.id;
     audioP = CacheDB.get('tracks', key).then(function (row) {
       if (row && row.blob) return row.blob;
-      return meta(t).then(function (m) { return Source.download(m.url); });
+      // 复用分段缓存能力：单段失败可重试，避免弱网整首下载超时
+      var segKey = key + '#' + S.quality;
+      return meta(t).then(function (m) {
+        return CacheDB.getChunks(segKey).then(function (rows) {
+          return Source.downloadSegmented(m.url, rows.map(function (r) { return r.i; }),
+            function (i, buf, total) { return CacheDB.putChunks(segKey, [{ i: i, buf: buf }], total).catch(function () {}); });
+        }).then(function () { return CacheDB.getChunks(segKey); });
+      }).then(function (rows) {
+        if (!rows || !rows.length) throw new Error('下载为空');
+        var blob = new Blob(rows.map(function (r) { return r.buf; }), { type: 'audio/mpeg' });
+        return CacheDB.delChunks(segKey).catch(function () {}).then(function () { return blob; });
+      });
     });
 
     audioP.then(function (blob) {
@@ -1566,26 +1626,16 @@
     $('#netMobile').classList.toggle('off', !S.online);
   }
 
-  /* 极弱网探测：navigator.onLine=true 不代表真能联网。
-     探测同源轻量资源即可——Worker 网关在国内直连可能被重置，
-     不能拿它判断整机是否联网，否则会误切离线并连带屏蔽歌词/搜索。 */
+  /* 极弱网探测：navigator.onLine=true 不代表真能联网，但探测超时同样不代表真断网。
+     旧逻辑 6s 超时就把 S.online=false，导致极弱网下播放/歌词/缓存全被误杀并报
+     "音源不可用"。改为：探测失败只做提示，不直接置离线；只有浏览器明确断网事件
+     （offline）或 navigator.onLine===false 才切离线。弱网交给请求层重试+退避兜底。 */
   function probeNetwork() {
     if (navigator.onLine === false) { S.online = false; updateNet(); return; }
-    var done = false;
-    var finish = function (ok) {
-      if (done) return;
-      done = true;
-      if (!ok && S.online) {
-        S.online = false;
-        updateNet();
-        toast('网络不可用，已切换到离线模式：可播放已缓存歌曲');
-      }
-    };
-    var timer = setTimeout(function () { finish(false); }, 6000);
+    // 探测仅用于提示信号强弱，不改变 S.online
     fetch('manifest.webmanifest?probe=' + Date.now(), { cache: 'no-store' }).then(function (r) {
-      finish(r.ok || r.type === 'opaque');
-    }).catch(function () { finish(false); });
-    setTimeout(function () { clearTimeout(timer); }, 6100);
+      if (!r.ok && r.type !== 'opaque') S.weakNet = true;
+    }).catch(function () { S.weakNet = true; });
   }
 
   /* ---------------- 启动 ---------------- */
@@ -1618,6 +1668,14 @@
     }).catch(function () { toast('离线曲库加载失败，在线搜索仍可用'); });
 
     refreshCache().then(function () { updateCounts(); if (S.view === 'offline' || S.view === 'discover') renderView(); });
+    // 恢复已缓存封面为本地 blob URL：弱网/离线下列表与播放器封面秒开
+    CacheDB.all('covers').then(function (rows) {
+      rows.forEach(function (r) {
+        if (r && r.blob) { try { S.coverUrls[r.id] = URL.createObjectURL(r.blob); } catch (e) {} }
+      });
+      if (S.view === 'discover' || S.view === 'offline' || S.view === 'recent') renderView();
+      if (S.current) updatePlayerMeta();
+    }).catch(function () {});
     if ('serviceWorker' in navigator) {
       navigator.serviceWorker.register('sw.js').catch(function () {});
     }

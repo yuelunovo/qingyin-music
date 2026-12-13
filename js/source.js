@@ -9,6 +9,19 @@
   var QQ_SEARCH = 'https://c.y.qq.com/soso/fcgi-bin/client_search_cp';
   var KG_SEARCH = 'https://songsearch.kugou.com/song_search_v2';
   var TIMEOUT = 12000;
+  // 弱网参数：请求超时放宽、失败重试+退避；避免极弱网下动辄 "Failed to fetch"
+  var NET = { timeout: 18000, tries: 3, backoff: 700, partSize: 512 * 1024 };
+  function sleep(ms) { return new Promise(function (r) { setTimeout(r, ms); }); }
+  /* Blob→ArrayBuffer，老安卓 WebView 无 Blob.arrayBuffer 时用 FileReader 兜底 */
+  function blobBuffer(blob) {
+    if (blob.arrayBuffer) return blob.arrayBuffer();
+    return new Promise(function (resolve, reject) {
+      var fr = new FileReader();
+      fr.onload = function () { resolve(fr.result); };
+      fr.onerror = function () { reject(fr.error); };
+      fr.readAsArrayBuffer(blob);
+    });
+  }
   // index.html 里设置 window.QINGYIN_CACHE_WORKER = 你的 Worker 域名。
   // 配置了就用 Worker 做音源网关（搜索 + 直链解析 + 缓存代理），未配置则回退 JSONP / Meting。
 
@@ -118,6 +131,88 @@
       var timer = setTimeout(function () { if (!done) { done = true; reject(new Error(message || '请求超时')); } }, ms);
       promise.then(function (v) { if (!done) { done = true; clearTimeout(timer); resolve(v); } },
                   function (e) { if (!done) { done = true; clearTimeout(timer); reject(e); } });
+    });
+  }
+
+  /* 带超时 + 指数退避重试的 fetch。弱网下单次 fetch 抛 "Failed to fetch"
+     往往是抖动而非真断网，重试 2~3 次可救回大量误报。返回 Response。 */
+  function fetchRetry(url, opts, tries) {
+    opts = opts || {};
+    tries = tries || NET.tries;
+    var last;
+    function attempt(i) {
+      return withTimeout(fetch(url, opts), NET.timeout, '网络超时').then(function (r) {
+        if (!r.ok && r.status !== 206) throw new Error('HTTP ' + r.status);
+        return r;
+      }).catch(function (e) {
+        last = e;
+        if (i >= tries) throw e;
+        // 408/429/5xx 与网络错误才重试；4xx（如 404 无音源）不浪费时间
+        var status = e && e.status;
+        if (status && status >= 400 && status < 500 && status !== 408 && status !== 429) throw e;
+        return sleep(NET.backoff * i).then(function () { return attempt(i + 1); });
+      });
+    }
+    return attempt(1);
+  }
+
+  /* 探测音频总长度与是否支持 Range。返回 {total, ranged}。
+     支持 Range 才能分段续传；不支持则退回整首下载。 */
+  function probeRange(url) {
+    return fetchRetry(url, { headers: { Range: 'bytes=0-0' }, cache: 'no-store' }, 2)
+      .then(function (r) {
+        var cr = r.headers.get('Content-Range') || '';
+        var m = cr.match(/bytes\s+0-0\/(\d+)/i);
+        if (r.status === 206 && m) return { total: Number(m[1]), ranged: true };
+        var len = Number(r.headers.get('Content-Length')) || 0;
+        return { total: len, ranged: false };
+      }).catch(function () { return { total: 0, ranged: false }; });
+  }
+
+  /* 分段下载：逐段 Range 请求，每段落库回调 onPart(i, buf, total)，支持断点续传。
+     have = 已缓存的段号数组，跳过不重复下；onProgress(pct, gotBytes)。
+     任一段最多重试 NET.tries 次；段与段串行，避免弱网并发把带宽打满。 */
+  function downloadSegmented(url, have, onPart, onProgress) {
+    var done = Object.create(null);
+    (have || []).forEach(function (i) { done[i] = true; });
+    return probeRange(url).then(function (info) {
+      if (!info.ranged || !info.total) {
+        // 不支持 Range：退回整首流式下载，仍按固定段回调，便于统一落库
+        return downloadOne(url, function (pct) { if (onProgress) onProgress(pct); }).then(function (blob) {
+          return blobBuffer(blob).then(function (buf) {
+            var size = NET.partSize, n = Math.ceil(buf.byteLength / size);
+            for (var i = 0; i < n; i++) {
+              var part = buf.slice(i * size, Math.min((i + 1) * size, buf.byteLength));
+              if (onPart) onPart(i, part, info.total || buf.byteLength);
+            }
+            return { total: buf.byteLength, parts: n };
+          });
+        });
+      }
+      var size = NET.partSize;
+      var count = Math.ceil(info.total / size);
+      var got = 0;
+      Object.keys(done).forEach(function (i) {
+        if (done[i]) got += Math.min(size, info.total - i * size);
+      });
+      if (onProgress) onProgress(Math.round(got / info.total * 100));
+      var chain = Promise.resolve();
+      for (var i = 0; i < count; i++) {
+        (function (idx) {
+          if (done[idx]) return;
+          chain = chain.then(function () {
+            var start = idx * size, end = Math.min(start + size, info.total) - 1;
+            return fetchRetry(url, { headers: { Range: 'bytes=' + start + '-' + end }, cache: 'no-store' })
+              .then(function (r) { return r.arrayBuffer(); })
+              .then(function (buf) {
+                if (onPart) onPart(idx, buf, info.total);
+                got += buf.byteLength;
+                if (onProgress) onProgress(Math.round(got / info.total * 100));
+              });
+          });
+        })(i);
+      }
+      return chain.then(function () { return { total: info.total, parts: count }; });
     });
   }
 
@@ -233,12 +328,9 @@
       }
 
       var api = '/api/search?q=' + q + '&p=' + page + '&n=' + limit;
-      return withTimeout(
-        fetch(api, { mode: 'cors', cache: 'no-store' }).then(function (r) {
-          if (!r.ok) throw new Error('HTTP ' + r.status);
-          return r.text();
-        }), TIMEOUT
-      ).then(parseTracks).catch(function () { return legacy(); });
+      return fetchRetry(api, { mode: 'cors', cache: 'no-store' }, 2).then(function (r) {
+        return r.text();
+      }).then(parseTracks).catch(function () { return legacy(); });
     },
 
     /* 解析播放地址：同源优先 → Worker → Meting。
@@ -271,12 +363,9 @@
       // 偶发抖动时先同源重试一次（换 no-store 请求），不要立刻跳到 QUIC 不稳的 Worker。
       var api = '/api/url?server=' + encodeURIComponent(server) + '&id=' + encodeURIComponent(track.id) + '&br=' + encodeURIComponent(br);
       function sameOrigin() {
-        return withTimeout(
-          fetch(api, { mode: 'cors', cache: 'no-store' }).then(function (r) {
-            if (!r.ok) throw new Error('HTTP ' + r.status);
-            return r.text();
-          }), TIMEOUT
-        ).then(function (text) {
+        return fetchRetry(api, { mode: 'cors', cache: 'no-store' }).then(function (r) {
+          return r.text();
+        }).then(function (text) {
           var d = unwrap(text);
           if (!d || !d.url) throw new Error('同源未解析到直链');
           return { url: urlAsHttps(d.url), pic: pic, lrc: track.lrc || '', br: d.br };
@@ -357,8 +446,8 @@
     /* 歌词文本：no-store 避免缓存住空响应；直取 Meting，不经过 Worker 网关 */
     lyric: function (url) {
       if (!url) return Promise.resolve('');
-      return withTimeout(fetch(url, { mode: 'cors', cache: 'no-store' }), 10000, '歌词请求超时')
-        .then(function (r) { if (!r.ok) throw new Error('HTTP ' + r.status); return r.text(); })
+      return fetchRetry(url, { mode: 'cors', cache: 'no-store' }, 3)
+        .then(function (r) { return r.text(); })
         .catch(function () { return ''; });
     },
 
@@ -384,7 +473,16 @@
         if (!proxy || proxy === direct) throw e;
         return downloadOne(proxy, onProgress);
       });
-    }
+    },
+
+    /* 分段续传下载：弱网下逐段写入缓存，中断后可续。
+       have=已缓存段号，onPart(i,buf,total) 每段落库回调，onProgress(pct) 进度。 */
+    downloadSegmented: function (url, have, onPart, onProgress) {
+      return downloadSegmented(url, have, onPart, onProgress);
+    },
+
+    /* 统一弱网重试请求：给歌词/封面/接口用，失败自动退避重试 */
+    fetchRetry: fetchRetry
   };
 
   global.Source = Source;
