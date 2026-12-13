@@ -55,7 +55,7 @@
     favorites: load('qy.favorites', []), recent: load('qy.recent', []),
     online: navigator.onLine !== false, weakNet: false, searchSeq: 0, searching: false, fromCache: false,
     searchTotal: 0, searchPage: 0, searchMore: false, loadingMore: false,
-    metaCache: {}, objectUrl: null, coverUrls: {}, lyrics: [], lyricIdx: -1,
+    metaCache: {}, objectUrl: null, coverUrls: {}, badCovers: {}, lyrics: [], lyricIdx: -1,
     autoCache: load('qy.autocache', true), cacheRows: [],
     immersiveOpen: false, sleepMin: 0, sleepTimer: null, cachingKey: null,
     quality: load('qy.quality', 'high'), downloading: false,
@@ -144,8 +144,14 @@
   function coverHTML(track, cls) {
     var u = coverUrl(track);
     var g = 'g' + (hashId(track ? track.id : '0') % 10);
+    // 渐变占位始终在底层：图片加载失败时 onerror 隐藏 img，露出占位，绝不显示浏览器破图。
+    // 同一 URL 失败过就记进 badCovers，后续渲染直接不生成 img。
+    var k = track ? ((track.s || 'tencent') + ':' + track.id) : '';
+    var bad = u && S.badCovers[k] === u;
     return '<div class="' + (cls || 't-thumb') + ' ' + g + '">' +
-      (u ? '<img src="' + esc(u) + '" alt="" loading="lazy" decoding="async">' : '<svg><use href="#i-disc"/></svg>') + '</div>';
+      '<svg class="cover-ph"><use href="#i-disc"/></svg>' +
+      (u && !bad ? '<img src="' + esc(u) + '" alt="" loading="lazy" decoding="async" data-cover-key="' + esc(k) + '">' : '') +
+      '</div>';
   }
   function hashId(s) {
     var h = 0, str = String(s || '');
@@ -206,6 +212,7 @@
   }
   window.QYChart = { load: loadWeeklyChart, weekKey: weekKey };
   window.QYCacheTest = { cacheKey: cacheKey, isCached: isCached, thumbUrl: thumbUrl, getCoverUrl: coverUrl };
+  window.QYCoverTest = { fail: coverFailed }; // 供探针验证破图降级
 
   /* ---------------- 主题 ----------------
      只切换 html[data-theme]，CSS 里用变量覆盖配色；不重建 DOM，正在播放不受影响。 */
@@ -336,6 +343,12 @@
       '</div></div>';
   }
 
+  var SRC_LABEL = { netease: '网易云', tencent: 'QQ音乐', kugou: '酷狗', bilibili: 'B站' };
+  function sourceBadge(t) {
+    var s = t.s || 'tencent';
+    return '<span class="t-src s-' + esc(s) + '">' + esc(SRC_LABEL[s] || '在线') + '</span>';
+  }
+
   function trackList(list, opts) {
     opts = opts || {};
     if (!list.length) return emptyState(opts.emptyTitle || '这里还没有歌曲', opts.emptyText || '');
@@ -348,7 +361,7 @@
       return '<div class="track-row' + (playing ? ' playing' : '') + '" data-id="' + esc(t.id) + '" data-source="' + esc(t.s || 'tencent') + '" data-i="' + i + '">' +
         '<span class="t-idx"><span class="num">' + String(i + 1).padStart(2, '0') + '</span><svg><use href="#i-play"/></svg></span>' +
         '<span class="t-main">' + coverHTML(t) +
-          '<span style="min-width:0"><span class="t-name" style="display:block">' + esc(t.n) +
+          '<span style="min-width:0"><span class="t-name" style="display:block">' + esc(t.n) + sourceBadge(t) +
           (cached ? '<span class="t-badge">已缓存</span>' : '') + '</span>' +
           '<span class="t-artist" style="display:block">' + esc(t.a || '未知歌手') + '</span></span></span>' +
         '<span class="t-album">' + esc(t.al || '—') + '</span>' +
@@ -705,24 +718,51 @@
     each(['#timeDur', '#imTimeDur'], function (el) { el.textContent = fmt(d); });
   }
 
+  /* 封面加载失败统一降级：记入 badCovers（同一 URL 不再重试，避免破图闪烁），
+     隐藏 img 露出底层渐变占位。列表图用事件委托，播放器/沉浸图用 onerror。 */
+  function coverFailed(img) {
+    if (!img || img.tagName !== 'IMG') return;
+    var k = img.getAttribute('data-cover-key');
+    var u = img.getAttribute('src');
+    if (k && u) S.badCovers[k] = u;
+    img.style.display = 'none';
+    // 播放器/沉浸封面：同时恢复占位层
+    if (img.id === 'pCoverImg' || img.id === 'imCoverImg') {
+      var small = $('#pCoverImg'), ph = $('#pCover .cover-ph');
+      var big = $('#imCoverImg'), bph = $('#imCoverPh');
+      if (small) { small.hidden = true; small.style.display = ''; }
+      if (ph) ph.hidden = false;
+      if (big) { big.hidden = true; big.style.display = ''; }
+      if (bph) bph.hidden = false;
+      var bg = $('#imBg'); if (bg) bg.style.backgroundImage = '';
+      // 失败的 URL 从映射里清掉：下次 updateCover 会重新解析（meta 可能给出新直链），
+      // 但 badCovers 保证同一坏 URL 不会立刻再显示。
+      if (S.current) {
+        var ck = (S.current.s || 'tencent') + ':' + S.current.id;
+        if (S.coverUrls[ck] === u) delete S.coverUrls[ck];
+      }
+    }
+  }
+
   function setCoverImage(u) {
     var small = $('#pCoverImg'), ph = $('#pCover .cover-ph');
     var big = $('#imCoverImg'), bph = $('#imCoverPh');
+    var ck = S.current ? ((S.current.s || 'tencent') + ':' + S.current.id) : '';
+    // 同一 URL 已知失败：直接占位，不再塞给 img（否则又是一张破图）
+    if (u && ck && S.badCovers[ck] === u) u = '';
     if (u) {
-      if (small.getAttribute('src') !== u) {
-        // 弱网下图片可能失败：onerror 降级为纯色占位，不留破图
-        small.onerror = big.onerror = function () {
-          small.hidden = true; ph.hidden = false; big.hidden = true; bph.hidden = false;
-          $('#imBg').style.backgroundImage = '';
-        };
-        small.src = u; big.src = u;
-        $('#imBg').style.backgroundImage = 'url("' + String(u).replace(/"/g, '%22') + '")';
-      }
+      // onerror 每次都绑定：之前只在 src 变化时绑定，同一 URL 二次显示时
+      // onerror 丢失 → 加载失败就成了破图。
+      small.onerror = function () { coverFailed(this); };
+      big.onerror = function () { coverFailed(this); };
+      small.style.display = ''; big.style.display = '';
+      if (small.getAttribute('src') !== u) { small.src = u; big.src = u; }
+      var bg = $('#imBg'); if (bg) bg.style.backgroundImage = 'url("' + String(u).replace(/"/g, '%22') + '")';
       small.hidden = false; ph.hidden = true; big.hidden = false; bph.hidden = true;
     } else {
       small.hidden = true; ph.hidden = false;
       big.hidden = true; bph.hidden = false;
-      $('#imBg').style.backgroundImage = '';
+      var bg2 = $('#imBg'); if (bg2) bg2.style.backgroundImage = '';
     }
   }
 
@@ -738,7 +778,8 @@
     var t = S.current;
     if (!t) return;
     var artist = t.a || '未知歌手';
-    var state = isCached(t) ? '已缓存' : '在线';
+    var srcName = isBiliSource(t) ? 'B站完整版' : (SRC_LABEL[t.s || 'tencent'] || '在线');
+    var state = (isCached(t) ? '已缓存 · ' : '') + srcName;
     $('#pTitle').textContent = t.n;
     $('#pArtist').textContent = artist + ' · ' + state;
     $('#imTitle').textContent = t.n;
@@ -1207,7 +1248,12 @@
      biliKey 一旦命中，播放时也优先用它，避免下次又回到试听。 */
   function cacheKey(t, bili) {
     var base = (t.s || 'tencent') + ':' + t.id;
+    // 搜索结果里的 B站曲目本身就是完整版，基础键即是完整版键，不再叠加 :bili。
+    if (t.s === 'bilibili') return base;
     return bili ? base + ':bili' : base;
+  }
+  function isBiliSource(t) {
+    return !!(t && (t.s === 'bilibili' || (S.biliPlaying && S.current === t && S.biliPlaying.bvid)));
   }
   function activeCacheKey(t) {
     return cacheKey(t, !!(S.biliPlaying && S.current === t && S.biliPlaying.bvid));
@@ -1247,7 +1293,7 @@
   }
 
   function cacheTrack(t, silent) {
-    var bili = !!(S.biliPlaying && S.current === t && S.biliPlaying.bvid);
+    var bili = isBiliSource(t);
     var key = cacheKey(t, bili);
     if (S.cacheRows.some(function (r) { return r.id === key; })) {
       if (!silent) toast(bili ? '这首完整版已经缓存过了' : '这首已经缓存过了');
@@ -1341,6 +1387,9 @@
     if (/^blob:/.test(S.coverUrls[key] || '')) return Promise.resolve();
     function persist(b) {
       if (!b || b.size < 100) return;
+      // 只缓存真图片：接口偶发返回 HTML/XML 错误页（大小可能 >100B），
+      // 存进去就是一张永远显示不出来的破图，还会顶掉正常封面。
+      if (b.type && b.type.indexOf('image/') !== 0) return;
       return CacheDB.put('covers', { id: key, blob: b, at: Date.now() }).then(function () {
         if (S.coverUrls[key] && /^blob:/.test(S.coverUrls[key])) URL.revokeObjectURL(S.coverUrls[key]);
         S.coverUrls[key] = URL.createObjectURL(b);
@@ -1371,6 +1420,10 @@
 
   /* ---------------- 事件绑定 ---------------- */
   function bindEvents() {
+    // 列表封面 img 的加载失败：捕获阶段统一降级（img 本身没有 onerror 属性）
+    document.addEventListener('error', function (e) {
+      if (e.target && e.target.tagName === 'IMG' && e.target.hasAttribute('data-cover-key')) coverFailed(e.target);
+    }, true);
     $$('#sideNav .nav-item,#mobileNav .mnav').forEach(function (b) {
       b.addEventListener('click', function () { setView(b.dataset.view); });
     });

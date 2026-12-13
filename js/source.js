@@ -250,6 +250,31 @@
       });
   }
 
+  /* B站完整版搜索：并入主搜索结果，标记为 s='bilibili'。
+     服务端按歌名/歌手/时长相关度排序并剔除伴奏，这里只做清洗与兜底。
+     失败一律返回空数组，绝不影响网易云主结果。 */
+  function biliSearch(keyword, limit) {
+    var q = encodeURIComponent(keyword);
+    var api = '/api/bili?a=search&q=' + q + '&title=' + q + '&p=1';
+    return withTimeout(fetch(api, { cache: 'no-store' }).then(function (r) { return r.json(); }), TIMEOUT)
+      .then(function (d) {
+        var list = (d && d.tracks) || [];
+        var inst = /(伴奏|纯音乐|纯音|无人声|karaoke|instrumental|消音|乐器版)/i;
+        var seen = {};
+        return list.filter(function (t) {
+          if (!t || !t.id || !t.n || inst.test(t.n)) return false;
+          if (seen[t.id]) return false;
+          seen[t.id] = 1; return true;
+        }).slice(0, limit || 8).map(function (t) {
+          return {
+            id: String(t.id), n: strip(t.n), a: strip(t.a || 'B站UP主'),
+            al: 'B站 · 完整版', d: Number(t.d) || 0, s: 'bilibili',
+            pic: urlAsHttps(t.pic || ''), bvid: String(t.id), t: []
+          };
+        });
+      }).catch(function () { return []; });
+  }
+
   /* 兜底解析：直接请求 Meting 的 type=song */
   function metingMeta(track, server, pic) {
     var url = METING[0] + '?server=' + server + '&type=song&id=' + encodeURIComponent(track.id);
@@ -344,9 +369,20 @@
       }
 
       var api = '/api/search?q=' + q + '&p=' + page + '&n=' + limit;
-      return fetchRetry(api, { mode: 'cors', cache: 'no-store' }, 2).then(function (r) {
+      var mainP = fetchRetry(api, { mode: 'cors', cache: 'no-store' }, 2).then(function (r) {
         return r.text();
       }).then(parseTracks).catch(function () { return legacy(); });
+
+      // B站完整版融入同一搜索结果：只取第一页、最多 8 条作为补充，
+      // 全部失败也不影响主曲库（catch 成空数组）。音源标注由 track.s='bilibili' 驱动。
+      var biliP = page === 1 ? biliSearch(kw, 8) : Promise.resolve([]);
+      return Promise.all([mainP, biliP]).then(function (both) {
+        var main = both[0] || [];
+        var bili = both[1] || [];
+        var out = main.concat(bili);
+        out.total = (Number(main.total) || main.length) + bili.length;
+        return out;
+      });
     },
 
     /* 解析播放地址：同源优先 → Worker → Meting。
@@ -355,6 +391,9 @@
        绝不能作为主源——否则每次播放都要等连接失败再回落，表现为"音源不可用"。
        Worker 只在同源失败时兜底。 */
     meta: function (track, br) {
+      // B站曲目直接走 B站解析（用 bvid 拿音频直链），绝不落到网易云/Meting，
+      // 否则拿 bvid 当歌曲 id 去查网易云必然失败或串歌。
+      if (track.s === 'bilibili') return Source.biliMeta(track);
       var server = track.s === 'kugou' ? 'kugou' : (track.s === 'netease' ? 'netease' : 'tencent');
       var wb = workerBase();
       var pic = track.pic ? String(track.pic).replace(/^http:\/\//, 'https://') : '';
@@ -406,20 +445,40 @@
     },
     biliPick: function (list, title) {
       if (!list || !list.length) return null;
-      if (!title) return list[0];
+      // 伴奏/纯音乐硬过滤：服务端已剔，这里再挡一层（旧缓存/兼容路径也安全）。
+      // 用户自己搜伴奏时 title 含伴奏词，此时不过滤。
+      var instrumental = /(伴奏|纯音乐|纯音|无人声|无vocals|karaoke|卡拉ok|instrumental|backing\s*track|消音|乐器版|伴奏版|纯伴奏)/i;
+      var wantInst = instrumental.test(String(title || ''));
+      var pool = wantInst ? list : list.filter(function (v) { return !instrumental.test(v.n || ''); });
+      if (!pool.length) return null;          // 全是伴奏 → 宁可不播，也不放伴奏
+      if (!title) return pool[0];
       var raw = String(title).trim();
       var bases = [this.biliNorm(raw)];
       var main = raw.replace(/[（(【\[].*?[）)】\]]/g, '').trim();
       if (main) bases.push(this.biliNorm(main));
       bases = bases.filter(Boolean).filter(function (v, i, a) { return a.indexOf(v) === i; });
       // 服务端已按相关度排序，取第一个标题含歌名的即可；都不含则用服务端首选兜底
-      for (var i = 0; i < list.length; i++) {
-        var tn = this.biliNorm(list[i].n);
-        if (bases.some(function (b) { return tn.indexOf(b) >= 0; })) return list[i];
+      for (var i = 0; i < pool.length; i++) {
+        var tn = this.biliNorm(pool[i].n);
+        if (bases.some(function (b) { return tn.indexOf(b) >= 0; })) return pool[i];
       }
-      return list[0];
+      return pool[0];
     },
     biliMeta: function (track) {
+      // 搜索结果里已经是明确的 B站视频（带 bvid）：直接解析，不再搜一次。
+      // 这样点列表里的 B站曲目就是它本身，不会因二次搜索串到别的视频。
+      if (track && track.bvid) {
+        return withTimeout(
+          fetch('/api/bili?a=url&bvid=' + encodeURIComponent(track.bvid), { cache: 'no-store' })
+            .then(function (r) { return r.json(); }), TIMEOUT
+        ).then(function (u) {
+          if (!u || !u.url) throw new Error('B站音频解析失败');
+          return {
+            url: u.url, pic: track.pic || '', lrc: '', dur: u.dur || track.d || 0, br: 0,
+            from: 'bilibili', bvid: String(track.bvid), cid: u.cid || '', title: track.n || ''
+          };
+        });
+      }
       var q = String((track && track.n) || '').trim();
       if (!q) return Promise.reject(new Error('缺少歌名'));
       var artist = String((track && track.a) || '').split(/\s*\/\s*/)[0].trim();
@@ -435,6 +494,7 @@
         var list = (d && d.tracks) || [];
         if (!list.length) throw new Error('B站无相关完整版');
         var pick = Source.biliPick(list, track.n);
+        if (!pick) throw new Error('B站仅找到伴奏版，已跳过');
         return withTimeout(
           fetch('/api/bili?a=url&bvid=' + encodeURIComponent(pick.id), { cache: 'no-store' })
             .then(function (r) { return r.json(); }), TIMEOUT

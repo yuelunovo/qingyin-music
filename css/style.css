@@ -208,8 +208,8 @@ svg{width:20px;height:20px;fill:none;stroke:currentColor;stroke-width:1.8;stroke
 .track-row:hover .t-idx svg,.track-row.playing .t-idx svg{display:block}
 .t-main{display:flex;align-items:center;gap:11px;min-width:0}
 .t-thumb{width:38px;height:38px;flex:0 0 38px;border-radius:7px;overflow:hidden;display:grid;place-items:center;position:relative}
-.t-thumb img{width:100%;height:100%;object-fit:cover}
-.t-thumb svg{width:18px;height:18px;color:rgba(255,255,255,.7)}
+.t-thumb img{position:absolute;inset:0;width:100%;height:100%;object-fit:cover;z-index:1}
+.t-thumb>svg{width:18px;height:18px;color:rgba(255,255,255,.7)}
 .t-name{font-weight:550;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .t-artist,.t-album{color:var(--muted);font-size:12px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .t-time{color:var(--faint);font-size:12px;font-variant-numeric:tabular-nums;text-align:right}
@@ -223,6 +223,11 @@ svg{width:20px;height:20px;fill:none;stroke:currentColor;stroke-width:1.8;stroke
 .t-act .mini button{width:26px;height:26px}
 .t-act .mini svg{width:14px;height:14px}
 .t-badge{font-size:9px;padding:1px 5px;border-radius:4px;background:var(--accent-soft);color:var(--accent);margin-left:6px;vertical-align:1px}
+.t-src{font-size:9px;padding:1px 5px;border-radius:4px;margin-left:6px;vertical-align:1px;white-space:nowrap;background:rgba(255,255,255,.07);color:var(--muted)}
+.t-src.s-bilibili{background:rgba(255,118,157,.14);color:#fb7299}
+.t-src.s-netease{background:rgba(224,73,67,.14);color:#e8605c}
+.t-src.s-tencent{background:rgba(65,168,255,.14);color:#5aa9ff}
+.t-src.s-kugou{background:rgba(255,170,60,.14);color:#e0a458}
 
 /* 状态 */
 .state{padding:56px 20px;text-align:center;color:var(--muted)}

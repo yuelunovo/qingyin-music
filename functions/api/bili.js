@@ -45,14 +45,20 @@ function titleBases(title) {
   if (dash) arr.push(normTitle(dash));
   return arr.filter(Boolean).filter(function (v, i, a) { return a.indexOf(v) === i; });
 }
-/* 命中即判为非原曲完整版：翻唱/现场/歌单/串烧/改编等，重罚避免串到别的歌 */
-var NON_ORIGINAL = /(翻唱|cover|钢琴|吉他|弹唱|鼓谱|舞蹈|跳舞|跳操|reaction|反应|串烧|歌单|循环|混剪|remix|现场|live|首唱|演唱会|伴奏|纯音乐|教学|解说|降调|升调|加速|慢速|sped|slowed|karaoke|dj版|dj混音)/i;
+/* 硬淘汰：伴奏/纯音乐/无演唱版本。用户点的是原曲，放出来却是伴奏就是这类混入的。
+   仅当用户自己搜的就是"XX伴奏"时才允许（此时 title 含伴奏关键词）。 */
+var INSTRUMENTAL = /(伴奏|纯音乐|纯音|无人声|无vocals|无 vocal|karaoke|卡拉ok|instrumental|backing\s*track|消音|乐器版|伴奏版|纯伴奏|band版|乐队伴奏)/i;
+/* 软惩罚：翻唱/现场/歌单/串烧/改编等，重罚但不一刀切（有些现场版也值得听） */
+var NON_ORIGINAL = /(翻唱|cover|钢琴|吉他|弹唱|鼓谱|舞蹈|跳舞|跳操|reaction|反应|串烧|歌单|循环|混剪|remix|现场|live|首唱|演唱会|教学|解说|降调|升调|加速|慢速|sped|slowed|dj版|dj混音)/i;
 
 /* 相关度打分：歌名必须命中（否则直接淘汰），歌手/时长匹配加分，
-   非原曲类型重罚，播放量仅作次要权重。返回 -1 表示串歌。 */
+   非原曲类型重罚，播放量仅作次要权重。
+   返回 -2 = 硬淘汰（伴奏/纯音乐，绝不兜底放回）；-1 = 歌名未命中（可兜底）。 */
 function relevance(t, title, artist, dur) {
   var bases = titleBases(title);
   if (!bases.length) return 0;
+  // 用户明确搜伴奏时不排除；否则伴奏/纯音乐直接淘汰，不能靠"分低但保留"混进播放
+  if (!INSTRUMENTAL.test(title) && INSTRUMENTAL.test(t.n)) return -2;
   var tn = normTitle(t.n);
   var hit = bases.some(function (b) { return tn.indexOf(b) >= 0; });
   if (!hit) return -1;
@@ -106,7 +112,9 @@ async function search(q, page, opts) {
     var artist = String(opts.artist || '').trim();
     var dur = Number(opts.dur) || 0;
     tracks.forEach(function (t) { t._score = relevance(t, title, artist, dur); });
-    // 淘汰明确串歌的（歌名都不在标题里）；若全被淘汰则保留全部按分数排序兜底
+    // -2 伴奏/纯音乐一律剔除（即使全被淘汰也不兜底放回）；
+    // -1 歌名未命中的只在没有任何命中结果时才按分数兜底。
+    tracks = tracks.filter(function (t) { return t._score > -2; });
     var good = tracks.filter(function (t) { return t._score >= 0; });
     if (good.length) tracks = good;
     tracks.sort(function (a, b) { return (b._score - a._score) || (b.play - a.play); });
