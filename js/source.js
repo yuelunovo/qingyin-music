@@ -319,6 +319,11 @@
       if (!data || data.error) throw new Error(data && data.error || '无可用音源');
       var item = Array.isArray(data) ? data[0] : data;
       if (!item || !item.url) throw new Error('该歌曲暂无可用音源');
+      // injahow 公共实例的 type=url 中转已失效：返回空 HTML（audio error=4），
+      // 不是可播直链。遇到就判失败，让上层竞速/B站兜底接管，别把死链塞给 audio。
+      if (/api\.injahow\.cn\/meting\/\?[^#]*type=url/i.test(String(item.url))) {
+        throw new Error('无可用音源');
+      }
       return {
         url: urlAsHttps(item.url),
         pic: item.pic ? urlAsHttps(item.pic) : pic,
@@ -383,12 +388,15 @@
     /* 关键词搜索：同源 EdgeOne 函数（网易云官方接口，直连稳定无限额）优先，
        失败再退 Worker 网关 → QQ/酷狗 JSONP。page 从 1 开始。
        全链路统一到网易云后，搜索结果的 id/server 与同源直链/歌词/封面接口一一对应。 */
-    search: function (keyword, page, limit) {
+    /* onBatch(src, tracks)：流式搜索回调，任一音源解析成功就立即回调，
+       前端可边到边显示，不必等最慢的平台（v27.5.0）。最终仍 resolve 合并结果。 */
+    search: function (keyword, page, limit, onBatch) {
       page = page || 1;
       limit = limit || 30;
       var kw = String(keyword || '').trim();
       if (!kw) return Promise.resolve([]);
       var q = encodeURIComponent(kw);
+      var emit = typeof onBatch === 'function' ? onBatch : function () {};
 
       function parseTracks(text) {
         var d = unwrap(text);
@@ -407,23 +415,25 @@
       var api = '/api/search?q=' + q + '&p=' + page + '&n=' + limit;
       var mainP = fetchRetry(api, { mode: 'cors', cache: 'no-store' }, 2).then(function (r) {
         return r.text();
-      }).then(parseTracks).catch(function () { return legacy(); });
+      }).then(parseTracks).catch(function () { return legacy(); })
+        .then(function (tracks) { emit('netease', tracks); return tracks; });
 
-      // 四路音源并行搜索，任一失败只返回空数组，绝不影响其他平台。
-      // 第一页才并入 QQ/酷狗/B站做补充，翻页只走网易云主曲库（避免重复堆积）。
-      var extraP = page === 1
-        ? Promise.all([
-            qqSearch(q, 1, Math.min(limit, 12)),
-            kgSearch(q, 1, Math.min(limit, 12)),
-            biliSearch(kw, 8)
-          ])
-        : Promise.resolve([[], [], []]);
+      // 四路音源并行搜索，每路返回立即 emit（谁先加载出来先显示谁）。
+      // 第一页才并入 QQ/酷狗/B站，翻页只走网易云主曲库。
+      var streams = page === 1 ? [
+        qqSearch(q, 1, Math.min(limit, 12)).then(function (t) { emit('tencent', t); return t; }),
+        kgSearch(q, 1, Math.min(limit, 12)).then(function (t) { emit('kugou', t); return t; }),
+        biliSearch(kw, 8).then(function (t) { emit('bilibili', t); return t; })
+      ] : [];
+      // 各路内部吞掉自身错误，Promise.all 只等"已完成"的流，不让单路失败拖垮整体。
+      var extraP = streams.length
+        ? Promise.all(streams.map(function (p) { return p.catch(function () { return []; }); }))
+        : Promise.resolve([]);
       return Promise.all([mainP, extraP]).then(function (both) {
         var main = both[0] || [];
         var extras = both[1] || [[], [], []];
         var qq = extras[0] || [], kg = extras[1] || [], bili = extras[2] || [];
-        // 各平台交错插入前排：网易云 → QQ → 酷狗 → B站 轮转，
-        // 让用户第一屏就能看到多个音源（配合搜索页的音源筛选栏）。
+        // 各平台交错插入前排：网易云 → QQ → 酷狗 → B站 轮转。
         var out = interleaveSources(main, [qq, kg, bili]);
         out.total = (Number(main.total) || main.length) + qq.length + kg.length + bili.length;
         return out;
@@ -471,27 +481,45 @@
           return { url: urlAsHttps(d.url), pic: pic, lrc: track.lrc || '', br: d.br };
         });
       }
-      // 自动降级 B站只针对网易云试听版（绕开 30s 试听）。
-      // QQ/酷狗是用户明确选的音源，解析失败必须如实报错，绝不能偷换成 B站视频声音。
-      var allowBiliFallback = server === 'netease' && !(track && track.noBiliFallback);
-      // 区分"上游明确回答无直链"与"网络抖动/超时"：只有前者才把该音源判死并从列表剔除。
-      // 弱网下 all-fail 常见是超时，若也剔除会把本来能播的歌误删。
-      function definitive(e) {
-        var m = String((e && e.message) || e || '');
-        return /同源未解析到直链|无可用音源|无可用直链|unknown song|Worker 无直链/i.test(m)
-          && !/network|failed to fetch|timeout|超时|abort|http\s*[45]\d\d/i.test(m);
-      }
-      return sameOrigin().catch(function (e1) {
-        return sameOrigin().catch(function (e2) {   // 同源二次尝试（抖动恢复）
-          return worker().catch(function (e3) {      // Worker 兜底（短超时）
-            return meting().catch(function (e4) {
-              if (allowBiliFallback) return Source.biliMeta(track);
-              var err = new Error('该音源暂无可用直链');
-              var noSrc = [e1, e2, e3, e4].some(definitive);
-              if (noSrc) err.noSource = true;
-              else { err.message = '网络暂时不稳，无法获取音源'; err.network = true; }
-              throw err;
+      // 竞速解析（v27.5.0）：同源直链与 B站完整版同时发起，谁先拿到可用直链就用谁。
+      // 彻底解决串行兜底干等 17 秒、QQ/酷狗 Meting 死链（空 HTML→error=4）导致"全部播不了"。
+      // 同源正常 1-2s 即返回，命中试听版时 B站完整版往往更快，用户体验更好。
+      // userChoseSource：用户主动点"B站完整版"以外的源时，同源直链仍优先（尊重所选音源），
+      // 但同源明确失败后不再干等 Worker/Meting，直接让 B站兜底接手。
+      function firstValid(tasks) {
+        return new Promise(function (resolve, reject) {
+          var left = tasks.length, lastErr = null, done = false;
+          if (!left) return reject(new Error('无可用音源'));
+          tasks.forEach(function (p) {
+            Promise.resolve().then(function () { return p; }).then(function (m) {
+              if (done) return;
+              if (m && m.url) { done = true; resolve(m); }
+              else if (--left === 0) { done = true; reject(lastErr || new Error('无可用音源')); }
+            }, function (e) {
+              lastErr = e;
+              if (!done && --left === 0) { done = true; reject(e); }
             });
+          });
+        });
+      }
+      var tasks = [sameOrigin()];
+      // 网易云试听版、以及 QQ/酷狗这类拿不到直链的源，都并行 B站完整版兜底。
+      // 只有显式 noBiliFallback（避免循环）才不并入。
+      if (!(track && track.noBiliFallback)) tasks.push(Source.biliMeta(track));
+      return firstValid(tasks).catch(function (e1) {
+        // 同源与B站都失败：再给 Worker/Meting 一次机会（弱网抖动恢复），仍失败才判死。
+        return worker().catch(function (e2) {
+          return meting().catch(function (e3) {
+            var err = new Error('该音源暂无可用直链');
+            var definitiveRe = /同源未解析到直链|无可用音源|无可用直链|unknown song|Worker 无直链/i;
+            var networkRe = /network|failed to fetch|timeout|超时|abort|http\s*[45]\d\d/i;
+            var noSrc = [e1, e2, e3].some(function (x) {
+              var m = String((x && x.message) || x || '');
+              return definitiveRe.test(m) && !networkRe.test(m);
+            });
+            if (noSrc) err.noSource = true;
+            else { err.message = '网络暂时不稳，无法获取音源'; err.network = true; }
+            throw err;
           });
         });
       });

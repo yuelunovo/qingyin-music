@@ -658,12 +658,17 @@
     S.fromCache = false;
     S.results = [];
     S.searchTotal = 0; S.searchPage = 0; S.searchMore = false; S.loadingMore = false;
+    var seen = {};          // 跨批次去重（key = 来源:ID）
+    var remoteStarted = false;
     renderSearch();
 
-    // 第一步：此前搜索过的结果（无论热门还是小众，都按同样方式缓存）
+    // 第一步：此前搜索过的结果先占位，实时数据到达后被替换
     CacheDB.getSearch(q).then(function (cached) {
-      if (seq !== S.searchSeq || !cached || !cached.length) return;
-      S.results = filterDead(cached).slice();
+      if (seq !== S.searchSeq || !cached || !cached.length || remoteStarted) return;
+      filterDead(cached).forEach(function (t) {
+        var k = trackKey(t);
+        if (!seen[k]) { seen[k] = 1; S.results.push(t); }
+      });
       S.fromCache = true;
       renderSearch();
     });
@@ -676,23 +681,37 @@
     }
     $('#searchSpinner').hidden = false;
 
-    // 第二步：全网统一搜索，所有歌曲一视同仁
-    Source.search(q, 1, 50).then(function (remote) {
+    /* 第二步：流式搜索——哪个音源先返回就先显示哪个，不等最慢的平台。
+       第一批实时数据到达时清掉缓存占位，后续每批追加去重后立刻重渲染。 */
+    Source.search(q, 1, 50, function (src, batch) {
+      if (seq !== S.searchSeq) return;
+      if (!remoteStarted) {
+        remoteStarted = true;
+        S.results = [];
+        seen = {};
+        S.fromCache = false;
+      }
+      filterDead(batch || []).forEach(function (t) {
+        var k = trackKey(t);
+        if (!seen[k]) { seen[k] = 1; S.results.push(t); }
+      });
+      $('#searchSpinner').hidden = true;
+      renderSearch();
+    }).then(function (remote) {
       if (seq !== S.searchSeq) return;
       $('#searchSpinner').hidden = true;
       S.searching = false;
       S.fromCache = false;
-      // 已确认无直链的音源不进结果（黑名单跨搜索生效）
-      // VIP（fee=1）免费接口拿不到直链，排到后面，避免用户一点就失败
-      S.results = filterDead(remote).slice().sort(function (a, b) {
-        return (a.fee === 1 ? 1 : 0) - (b.fee === 1 ? 1 : 0);
-      });
+      // 最终兜底：若回调一次都没触发（旧缓存/异常路径），用合并结果补齐
+      if (!remoteStarted) {
+        S.results = filterDead(remote).slice();
+      }
       S.searchTotal = Number(remote.total) || S.results.length;
       S.searchPage = 1;
       S.searchMore = remote.length > 0 && S.results.length < S.searchTotal;
       renderSearch();
       CacheDB.putSearch(q, S.results);
-      if (!remote.length) toast('没有找到相关歌曲');
+      if (!S.results.length) toast('没有找到相关歌曲');
     }).catch(function (err) {
       if (seq !== S.searchSeq) return;
       $('#searchSpinner').hidden = true;
