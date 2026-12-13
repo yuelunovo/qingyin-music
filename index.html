@@ -5,6 +5,33 @@
 <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
 <meta name="theme-color" content="#0b0e11">
 <meta name="description" content="轻音 - 免费、免登录、高音质。极轻量音乐播放器，弱网与离线依然流畅。">
+<script>
+/* SW 版本守卫：旧版 Service Worker 卡在 waiting / 缓存了旧 index.html 时，
+   用户会一直跑旧代码（改了像没改）。navigate 走网络优先，本段 inline 脚本
+   每次都能拿到最新，发现 SW shell 缓存版本落后就强制注销+清缓存+重载一次。 */
+(function(){
+  var APP_VER = '27.5.1';
+  if (!('serviceWorker' in navigator)) return;
+  try {
+    var flag = 'qy.swfix.' + APP_VER;
+    if (sessionStorage.getItem(flag)) return;   // 本次会话已处理过，避免死循环
+    caches.keys().then(function(keys){
+      var shell = keys.filter(function(k){ return /^qingyin-shell-/.test(k); });
+      var stale = shell.some(function(k){ return k !== 'qingyin-shell-' + APP_VER; });
+      if (!stale) return;                         // 无旧缓存 / 已是当前版本，不打扰
+      // 版本落后或旧 SW 残留：注销全部 SW + 清全部缓存，重载拿全新代码
+      return navigator.serviceWorker.getRegistrations().then(function(regs){
+        return Promise.all(regs.map(function(r){ return r.unregister().catch(function(){}); }));
+      }).then(function(){
+        return Promise.all(keys.map(function(k){ return caches.delete(k).catch(function(){}); }));
+      }).then(function(){
+        sessionStorage.setItem(flag, '1');
+        location.reload();
+      });
+    }).catch(function(){});
+  } catch(e){}
+})();
+</script>
 <link rel="manifest" href="manifest.webmanifest">
 <link rel="stylesheet" href="css/style.css?v=27.5.1">
 <title>轻音 · 免费听歌</title>
