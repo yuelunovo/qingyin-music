@@ -181,13 +181,18 @@ async function miguUrl(id, cp, br) {
     var target = u.replace(/toneFlag=[A-Z]+/, 'toneFlag=' + order[i]);
     try {
       var r = await withTimeout(fetch(target, { headers: headers }), 12000);
-      var d = decrypt(await r.arrayBuffer());
+      var buf = await r.arrayBuffer();
+      var b = new Uint8Array(buf);
+      var d = decrypt(buf);
+      attempts.push(order[i] + ':http=' + r.status + ' len=' + b.length +
+        ' head=' + Array.prototype.slice.call(b, 0, 4).join(',') +
+        ' code=' + (d && d.code) + ' info=' + (d && d.info));
       if (d && d.code === '000000' && d.data && d.data.url) {
         return { url: safe(d.data.url), br: { PQ: 128000, HQ: 320000, SQ: 999000 }[order[i]] || 128000 };
       }
-    } catch (e) { attempts.push(String((e && e.message) || e)); }
+    } catch (e) { attempts.push(order[i] + ':' + String((e && e.message) || e)); }
   }
-  return null;
+  return { debug: attempts.join(' | ') };
 }
 
 export async function onRequestGet(context) {
@@ -208,7 +213,9 @@ export async function onRequestGet(context) {
       var cp = (url.searchParams.get('cp') || '').trim();
       var br = (url.searchParams.get('br') || 'high').toLowerCase();
       var result = await miguUrl(id, cp, br);
-      if (!result || !result.url) return new Response('{"error":"咪咕未解析到直链"}', { headers: HEADERS });
+      if (!result || !result.url) {
+        return new Response(JSON.stringify({ error: '咪咕未解析到直链', debug: result && result.debug || '' }), { headers: HEADERS });
+      }
       return new Response(JSON.stringify(result), { headers: HEADERS });
     }
     return new Response('{"error":"未知操作"}', { status: 400, headers: HEADERS });
