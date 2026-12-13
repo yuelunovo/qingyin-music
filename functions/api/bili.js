@@ -47,9 +47,9 @@ function titleBases(title) {
 }
 /* 硬淘汰：伴奏/纯音乐/无演唱版本。用户点的是原曲，放出来却是伴奏就是这类混入的。
    仅当用户自己搜的就是"XX伴奏"时才允许（此时 title 含伴奏关键词）。 */
-var INSTRUMENTAL = /(伴奏|纯音乐|纯音|无人声|无vocals|无 vocal|karaoke|卡拉ok|instrumental|backing\s*track|消音|乐器版|伴奏版|纯伴奏|band版|乐队伴奏)/i;
-/* 软惩罚：翻唱/现场/歌单/串烧/改编等，重罚但不一刀切（有些现场版也值得听） */
-var NON_ORIGINAL = /(翻唱|cover|钢琴|吉他|弹唱|鼓谱|舞蹈|跳舞|跳操|reaction|反应|串烧|歌单|循环|混剪|remix|现场|live|首唱|演唱会|教学|解说|降调|升调|加速|慢速|sped|slowed|dj版|dj混音)/i;
+var INSTRUMENTAL = /(伴奏|纯音乐|纯音|无人声|无vocals|无 vocal|karaoke|卡拉ok|instrumental|backing\s*track|消音|乐器版|伴奏版|纯伴奏|band版|乐队伴奏|架子鼓|鼓谱|打鼓|爵士鼓|钢琴版|钢琴独奏|吉他版|吉他独奏|弹唱|乐器演奏|教学|教程|讲解|舞蹈|跳舞|跳操|dj版|dj混音|remix|降调|升调|加速|慢速|sped|slowed)/i;
+/* 软惩罚：现场/首唱/歌单/串烧等，重罚但不一刀切（有些现场版也值得听） */
+var NON_ORIGINAL = /(翻唱|cover|钢琴|吉他|reaction|反应|串烧|歌单|循环|混剪|现场|live|首唱|演唱会|解说)/i;
 
 /* 相关度打分：歌名必须命中（否则直接淘汰），歌手/时长匹配加分，
    非原曲类型重罚，播放量仅作次要权重。

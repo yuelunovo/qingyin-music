@@ -259,7 +259,7 @@
     return withTimeout(fetch(api, { cache: 'no-store' }).then(function (r) { return r.json(); }), TIMEOUT)
       .then(function (d) {
         var list = (d && d.tracks) || [];
-        var inst = /(伴奏|纯音乐|纯音|无人声|karaoke|instrumental|消音|乐器版)/i;
+        var inst = /(伴奏|纯音乐|纯音|无人声|karaoke|instrumental|消音|乐器版|架子鼓|鼓谱|打鼓|爵士鼓|钢琴版|吉他版|弹唱|乐器演奏|教学|教程|舞蹈|跳舞|跳操|dj版|dj混音|remix|降调|升调|加速|慢速|sped|slowed)/i;
         var seen = {};
         return list.filter(function (t) {
           if (!t || !t.id || !t.n || inst.test(t.n)) return false;
@@ -447,7 +447,7 @@
       if (!list || !list.length) return null;
       // 伴奏/纯音乐硬过滤：服务端已剔，这里再挡一层（旧缓存/兼容路径也安全）。
       // 用户自己搜伴奏时 title 含伴奏词，此时不过滤。
-      var instrumental = /(伴奏|纯音乐|纯音|无人声|无vocals|karaoke|卡拉ok|instrumental|backing\s*track|消音|乐器版|伴奏版|纯伴奏)/i;
+      var instrumental = /(伴奏|纯音乐|纯音|无人声|无vocals|karaoke|卡拉ok|instrumental|backing\s*track|消音|乐器版|伴奏版|纯伴奏|架子鼓|鼓谱|打鼓|爵士鼓|钢琴版|钢琴独奏|吉他版|吉他独奏|弹唱|乐器演奏|教学|教程|讲解|舞蹈|跳舞|跳操|dj版|dj混音|remix|降调|升调|加速|慢速|sped|slowed)/i;
       var wantInst = instrumental.test(String(title || ''));
       var pool = wantInst ? list : list.filter(function (v) { return !instrumental.test(v.n || ''); });
       if (!pool.length) return null;          // 全是伴奏 → 宁可不播，也不放伴奏
