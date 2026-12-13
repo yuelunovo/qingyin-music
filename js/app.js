@@ -62,65 +62,21 @@
     quality: load('qy.quality', 'high'), downloading: false,
     srcFailCount: 0, srcFailKey: '', biliPlaying: null,
     lyricScale: 1, lyricOffset: 0, posterData: null, lyricFrom: '',
-    playStats: load('qy.playstats', { total: 0, days: {} }),
-    deadSources: load('qy.deadsources', {})   // 已确认无直链的音源 key→时间戳，7 天后自动恢复
+    playStats: load('qy.playstats', { total: 0, days: {} })
   };
   var QUALITY_LABEL = { standard: '标准', high: '高品质', lossless: '无损' };
   var audio = $('#audio');
 
-  /* ---------------- 失效音源剔除 ----------------
-     用户诉求：搜得到却播不了的音源不要再留着报错、让用户手动换，直接删掉。
-     只对"上游明确回答无直链"（Source.meta 抛 noSource）生效；网络超时/抖动不删，
-     避免极弱网把本来能播的歌误删。黑名单按 source:id 记录，7 天后自动过期重试。 */
-  var DEAD_TTL = 7 * 86400000;
+  /* ---------------- 音源过滤 ----------------
+     v27.9.0 起删除"播放失败自动从列表删歌"的逻辑：曲目播不了只提示，
+     不再拉黑、不再从搜索结果/队列里移除，用户可自行重试或手动换源。
+     trackKey 仍被缓存/去重广泛使用，保留。
+     已下线平台（QQ/酷狗/咪咕）仍从搜索流过滤——这是平台级下线，非按播放结果剔除。 */
   function trackKey(t) { return (t && t.s || 'tencent') + ':' + (t && t.id); }
-  function isDeadSource(t) {
-    if (!t) return false;
-    var key = trackKey(t), ts = S.deadSources[key];
-    if (!ts) return false;
-    if (Date.now() - ts > DEAD_TTL) { delete S.deadSources[key]; save('qy.deadsources', S.deadSources); return false; }
-    return true;
-  }
-  /* 已下线音源：QQ音乐/酷狗免费直链全网失效，v27.5.1 起彻底移除；
-     咪咕因 EdgeOne 海外出口地区版权限制（440001）v27.6.1 起移除。
-     只用显式 s 字段判断，避免误伤无 s 标记的内置曲库/老数据（trackKey 默认 tencent）。 */
   function isRemovedSrc(t) { return !!t && (t.s === 'tencent' || t.s === 'kugou' || t.s === 'migu'); }
   function filterDead(list) {
-    return (list || []).filter(function (t) { return !isDeadSource(t) && !isRemovedSrc(t); });
+    return (list || []).filter(function (t) { return !isRemovedSrc(t); });
   }
-  /* 确认无直链：拉黑该音源并从所有当前列表移除；若正在播它则顺延下一首。
-     返回是否真的移除，供 play() 决定是否跳过"音源不可用"报错。 */
-  function dropDeadSource(track) {
-    if (!track) return false;
-    var key = trackKey(track);
-    S.deadSources[key] = Date.now();
-    save('qy.deadsources', S.deadSources);
-    var wasCurrent = S.current && trackKey(S.current) === key;
-    S.results = filterDead(S.results);
-    S.lastList = filterDead(S.lastList);
-    S.queue = filterDead(S.queue);
-    S.hotChart = filterDead(S.hotChart);
-    // 收藏/最近不动：用户要的是从搜索结果剔除播不了的音源，不是删掉收藏。
-    // 这些曲目点播时会走 B站完整版竞速兜底，通常仍可播放。
-    if (S.query) CacheDB.putSearch(S.query, S.results);
-    toast('已移除无法播放的音源：' + String(track.n || '').slice(0, 18));
-    if (wasCurrent) {
-      // 只清掉播放器，不自动续播：列表里可能连着多个死音源，自动续播会连锁报错。
-      // 用户点下一首时自然拿到已过滤后的干净队列。
-      stopAudio();
-      S.current = null; S.biliPlaying = null; S.index = -1;
-      each(['#pTitle', '#imTitle'], function (el) { el.textContent = '轻音'; });
-      each(['#pArtist', '#imArtist'], function (el) { el.textContent = '选择一首歌开始播放'; });
-      MediaCtl.push(true);
-    }
-    renderView(); updateCounts();
-    return true;
-  }
-  window.QYDead = {
-    key: trackKey, isDead: isDeadSource, drop: dropDeadSource, filter: filterDead,
-    reset: function () { S.deadSources = {}; save('qy.deadsources', {}); },
-    list: function () { return Object.keys(S.deadSources); }
-  };
 
   /* ---------------- 元数据与封面 ---------------- */
   function meta(track, force) {
@@ -128,13 +84,32 @@
     var key = (track.s || 'tencent') + ':' + track.id;
     var ck = key + ':' + S.quality;
     if (!force && S.metaCache[ck]) return Promise.resolve(S.metaCache[ck]);
-    // 无论是否 force，都带上当前音质请求
-    return Source.meta(track, S.quality).then(function (m) {
-      S.metaCache[ck] = m;
-      // 无音质维度的副本供 coverUrl / updateCover 取 pic（音质只影响音源，不影响封面）
-      S.metaCache[key] = m;
-      return m;
-    });
+    // v27.9.0：持久化直链缓存。上游解析要 6-10s，刷新/重进页面后二次播放走 IndexedDB 秒开。
+    // B站签名直链时效短（10 分钟），网易云/酷我 30 分钟；过期自动重解析。
+    var ttl = track.s === 'bilibili' ? 600000 : 1800000;
+    if (!force && CacheDB && CacheDB.getUrl) {
+      return CacheDB.getUrl(ck, ttl).then(function (row) {
+        if (row && row.url) {
+          var hit = { url: row.url, pic: row.pic || '', lrc: row.lrc || '', br: row.br || 0,
+            from: row.from || '', bvid: row.bvid || '', cid: row.cid || '', title: row.title || '' };
+          S.metaCache[ck] = hit; S.metaCache[key] = hit;
+          return hit;
+        }
+        return resolveFresh();
+      });
+    }
+    return resolveFresh();
+
+    function resolveFresh() {
+      // 无论是否 force，都带上当前音质请求
+      return Source.meta(track, S.quality).then(function (m) {
+        S.metaCache[ck] = m;
+        // 无音质维度的副本供 coverUrl / updateCover 取 pic（音质只影响音源，不影响封面）
+        S.metaCache[key] = m;
+        if (CacheDB && CacheDB.putUrl) CacheDB.putUrl(ck, m);
+        return m;
+      });
+    }
   }
 
   /* 封面直链加缩略参数：网易云完整封面约 350KB，?param=300y300 约 11KB。
@@ -482,7 +457,7 @@
           '<button class="' + (fav ? 'on' : '') + '" data-act="fav" aria-label="收藏" title="收藏"><svg><use href="#i-heart"/></svg></button>' +
           (opts.cachedView
             ? '<button data-act="uncache" aria-label="删除缓存" title="删除缓存"><svg><use href="#i-trash"/></svg></button>'
-            : '<button class="' + (cached ? 'on' : '') + '" data-act="cache" aria-label="缓存" title="' + (cached ? '已缓存' : '缓存到本地') + '"><svg><use href="#' + (cached ? 'i-cached' : 'i-download') + '"/></svg></button>') +
+            : '<button class="cache-btn ' + (cached ? 'on' : '') + '" data-act="cache" aria-label="缓存" title="' + (cached ? '已缓存' : '缓存到本地') + '"><svg><use href="#' + (cached ? 'i-cached' : 'i-download') + '"/></svg><span class="cache-pct"></span></button>') +
           '<div class="mini"><button data-act="remove" title="从列表移除"><svg><use href="#i-close"/></svg></button></div>' +
         '</span></div>';
     }).join('') + '</div>';
@@ -773,22 +748,6 @@
     syncProgress();
   }
 
-  /* 自动降级到B站音源时：标注来源并尝试抓B站字幕做同源歌词。
-     与手动 useBiliFull 共用逻辑，避免"热门歌自动用B站音源但歌词来源没更新"。 */
-  function handleAutoBili(track, m) {
-    if (!m || m.from !== 'bilibili' || !m.bvid) return;
-    S.biliPlaying = m;
-    syncLyricSource();
-    Source.biliLyric(m.bvid, m.cid).then(function (blrc) {
-      if (S.current !== track || !S.biliPlaying || S.biliPlaying.bvid !== m.bvid) return;
-      if (blrc) {
-        S.lyricFrom = 'bilibili';
-        applyLyric(blrc);
-        syncLyricSource();
-      }
-    });
-  }
-
   function play(track) {
     if (!track) return;
     stopAudio();
@@ -818,7 +777,6 @@
       setStatus('加载中…');
       meta(track).then(function (m) {
         if (S.current !== track) return;
-        handleAutoBili(track, m);
         audio.src = m.url;
         audio.play().catch(function () {
           updatePlayerMeta();
@@ -826,22 +784,18 @@
         });
       }).catch(function (e) {
         if (S.current !== track) return;
-        // 确认"该音源无直链"→直接从列表剔除，不再让用户手动换源；网络抖动保留曲目
-        if (e && e.noSource) { dropDeadSource(track); return; }
-        toast(friendlyErr(e) + '，无法获取播放地址');
+        // v27.9.0：不再自动删歌。无直链只如实提示，可手动点"B站完整版"换源
+        toast(friendlyErr(e) + '，无法获取播放地址（可点 B站完整版）');
         setStatus('音源不可用');
       });
     }).catch(function () {
       meta(track).then(function (m) {
         if (S.current !== track) return;
-        handleAutoBili(track, m);
         audio.src = m.url;
         audio.play().catch(function () { toast('播放失败，点击播放重试'); });
       }).catch(function (e) {
         if (S.current !== track) return;
-        // 确认"该音源无直链"→直接从列表剔除，不再让用户手动换源；网络抖动保留曲目
-        if (e && e.noSource) { dropDeadSource(track); return; }
-        toast(friendlyErr(e) + '，无法获取播放地址');
+        toast(friendlyErr(e) + '，无法获取播放地址（可点 B站完整版）');
         setStatus('音源不可用');
       });
     });
@@ -1310,11 +1264,12 @@
   /* 歌词来源标注：同源=音频来源与歌词来源一致；B站音源无字幕时用原曲歌词，明确告知 */
   function syncLyricSource() {
     var sub = '';
+    var isBili = S.biliPlaying || (S.current && S.current.s === 'bilibili');
     if (S.lyricFrom === 'bilibili') sub = 'B站字幕 · 同源';
-    else if (S.biliPlaying) sub = (S.current && S.current.a ? S.current.a + ' · ' : '') + '原曲歌词（B站音源无字幕）';
+    else if (isBili) sub = '原曲歌词（B站音源无字幕）';
+    else if (S.current && S.current.s === 'kuwo') sub = '酷我歌词 · 同源';
     else sub = (S.current && S.current.a) || '';
     var el = $('#lyricSub'); if (el) el.textContent = sub;
-    var im = $('#imArtist'); // 沉浸模式不显示来源，避免与主状态冲突
   }
 
   function loadLyric(track) {
@@ -1521,6 +1476,30 @@
     });
   }
 
+  /* 缓存进度：直接显示在缓存按钮上（环形 + 百分比），pct=null 表示清除状态。
+     同时更新播放器按钮、沉浸按钮和当前列表中该曲目的行按钮。 */
+  function setCacheProgress(pct) {
+    var nodes = [$('#btnCache'), $('#imCache')];
+    if (S.current) {
+      var ck = (S.current.s || 'tencent') + ':' + S.current.id;
+      var row = $('.track-row[data-source="' + (S.current.s || 'tencent') + '"][data-id="' + ck.split(':').slice(1).join(':') + '"]');
+      if (row) nodes.push(row.querySelector('[data-act="cache"]'));
+    }
+    nodes.forEach(function (btn) {
+      if (!btn) return;
+      var label = btn.querySelector('.cache-pct');
+      if (pct == null) {
+        btn.classList.remove('caching');
+        btn.style.removeProperty('--pct');
+        if (label) label.textContent = '';
+      } else {
+        btn.classList.add('caching');
+        btn.style.setProperty('--pct', pct);
+        if (label) label.textContent = pct + '%';
+      }
+    });
+  }
+
   function cacheTrack(t, silent) {
     var bili = isBiliSource(t);
     var key = cacheKey(t, bili);
@@ -1531,6 +1510,7 @@
     if (!S.online) { toast('离线状态无法缓存新歌曲'); return Promise.resolve(); }
     if (!silent) toast('开始缓存：' + t.n + (bili ? '（B站完整版）' : ''));
     S.cachingKey = key;
+    setCacheProgress(0);
     var btn = $('#btnCache');
     if (btn) btn.classList.add('on');
     // 歌词独立缓存：失败不影响音频；封面也并行缓存，弱网/离线秒开
@@ -1556,9 +1536,11 @@
         return Source.downloadSegmented(m.url, have, function (i, buf, total) {
           CacheDB.putChunks(segKey, [{ i: i, buf: buf }], total).catch(function () {});
         }, function (pct) {
-          if (silent || pct - lastPct < 4) return;
+          // 进度始终直接显示在缓存按钮上（含自动缓存）；状态栏保留节流避免刷屏
+          setCacheProgress(pct);
+          if (pct - lastPct < 4) return;
           lastPct = pct;
-          setStatus('缓存 ' + pct + '%');
+          if (!silent) setStatus('缓存 ' + pct + '%');
         }).then(function (res) {
           // 弱网下个别段重试仍失败：已成功的段已落库，返回信号让 UI 提示续传，
           // 不再抛 "Failed to fetch" 打断用户。
@@ -1569,6 +1551,7 @@
     }).then(function (res) {
       if (res && res.partial) {
         S.cachingKey = null;
+        setCacheProgress(null);
         updatePlayerMeta();
         setStatus('网络不稳，已保留进度 · 点缓存可续传');
         if (!silent) toast('已保留已下载部分，联网稳定后点缓存继续');
@@ -1587,10 +1570,12 @@
       return Promise.all([lyricP, coverP, CacheDB.delChunks(segKey)]).catch(function () {});
     }).then(function () {
       S.cachingKey = null;
+      setCacheProgress(100);
       // 先反馈，再干活：容量淘汰与全量刷新不挡住这一刻的 UI
       updateCounts();
       markCachedInList(t);
       updatePlayerMeta();
+      setTimeout(function () { setCacheProgress(null); }, 600);
       if (!silent) toast('已缓存：' + t.n);
       setTimeout(function () {
         CacheDB.trim().then(function () { return refreshCache(); }).then(function () {
@@ -1600,6 +1585,7 @@
       }, 0);
     }).catch(function (e) {
       S.cachingKey = null;
+      setCacheProgress(null);
       updatePlayerMeta();
       // 弱网下段已部分落库，提示可续传而非笼统失败
       if (!silent) toast('缓存中断：' + friendlyErr(e) + '，已下载部分可续传');

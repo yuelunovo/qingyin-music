@@ -351,7 +351,7 @@
       var item = Array.isArray(data) ? data[0] : data;
       if (!item || !item.url) throw new Error('该歌曲暂无可用音源');
       // injahow 公共实例的 type=url 中转已失效：返回空 HTML（audio error=4），
-      // 不是可播直链。遇到就判失败，让上层竞速/B站兜底接管，别把死链塞给 audio。
+      // 不是可播直链。遇到就判失败，别把死链塞给 audio。
       if (/api\.injahow\.cn\/meting\/\?[^#]*type=url/i.test(String(item.url))) {
         throw new Error('无可用音源');
       }
@@ -406,22 +406,37 @@
     }).catch(function (e) { done(); throw e; });
   }
 
+  /* B站/酷我无同源歌词时，按歌名在网易云精确匹配取词。
+     B站标题清洗掉【】前缀与"官方/MV/完整版"等噪音，提高命中率；
+     a 是 B站 UP主（非歌手），传空让后端只按歌名精确匹配，避免误伤。 */
+  function autoLyricUrl(track) {
+    var raw = String(track.n || '').replace(/^[^【\[]*[【\[]/, '').trim();
+    var cleanName = raw.replace(/(官方|完整版|高清|歌词版|字幕版|MV|1080P|4K|【[^】]*】|\[[^\]]*\])/gi, '')
+      .replace(/[_|｜]/g, ' ').replace(/\s+/g, ' ').trim() || String(track.n || '');
+    var ar = track.s === 'bilibili' ? '' : (track.a || '');
+    return '/api/lyric?server=auto&n=' + encodeURIComponent(cleanName) + '&a=' + encodeURIComponent(ar);
+  }
+
   var Source = {
     /* 歌词地址：优先同源 EdgeOne Function（直连官方接口，无第三方限流），
        失败时再回退 Meting。只依赖 id/server，与音源直链解析解耦。 */
     lyricUrl: function (track) {
       if (!track || !track.id) return '';
       if (track.lrc) return String(track.lrc).replace(/^http:\/\//, 'https://');
-      // 酷我官方歌词接口已下线；Meting 的 kuwo/tencent 反查又会串歌，宁可不显示。
-      if (track.s === 'kuwo') return '';
+      // v27.9.0：酷我走官方 H5 歌词接口（lrclist→LRC）；B站视频无官方歌词，
+      // 用 auto 按歌名在网易云精确匹配取词（严格校验避免串歌），来源在播放器标注。
+      if (track.s === 'kuwo') return '/api/lyric?server=kuwo&id=' + encodeURIComponent(track.id);
+      if (track.s === 'bilibili') return autoLyricUrl(track);
       var server = track.s === 'kugou' ? 'kugou' : (track.s === 'netease' ? 'netease' : 'tencent');
       return '/api/lyric?server=' + encodeURIComponent(server) + '&id=' + encodeURIComponent(track.id);
     },
 
-    /* 回退歌词地址：第三方 Meting（有每日限额，仅作兜底） */
+    /* 回退歌词地址：第三方 Meting（有每日限额，仅作兜底）。
+       B站主源已是 auto 精确匹配，回退到 Meting 的 bvid 反查必失败，直接留空。 */
     lyricFallbackUrl: function (track) {
       if (!track || !track.id) return '';
-      if (track.s === 'kuwo') return '';
+      if (track.s === 'bilibili') return '';
+      if (track.s === 'kuwo') return '/api/lyric?server=auto&n=' + encodeURIComponent(track.n || '') + '&a=' + encodeURIComponent(track.a || '');
       var server = track.s === 'kugou' ? 'kugou' : (track.s === 'netease' ? 'netease' : 'tencent');
       return METING[0] + '?server=' + server + '&type=lrc&id=' + encodeURIComponent(track.id);
     },
@@ -533,37 +548,15 @@
           return { url: urlAsHttps(d.url), pic: pic, lrc: track.lrc || '', br: d.br };
         });
       }
-      // 竞速解析（v27.5.0）：同源直链与 B站完整版同时发起，谁先拿到可用直链就用谁。
-      // 彻底解决串行兜底干等 17 秒、QQ/酷狗 Meting 死链（空 HTML→error=4）导致"全部播不了"。
-      // 同源正常 1-2s 即返回，命中试听版时 B站完整版往往更快，用户体验更好。
-      // userChoseSource：用户主动点"B站完整版"以外的源时，同源直链仍优先（尊重所选音源），
-      // 但同源明确失败后不再干等 Worker/Meting，直接让 B站兜底接手。
-      function firstValid(tasks) {
-        return new Promise(function (resolve, reject) {
-          var left = tasks.length, lastErr = null, done = false;
-          if (!left) return reject(new Error('无可用音源'));
-          tasks.forEach(function (p) {
-            Promise.resolve().then(function () { return p; }).then(function (m) {
-              if (done) return;
-              if (m && m.url) { done = true; resolve(m); }
-              else if (--left === 0) { done = true; reject(lastErr || new Error('无可用音源')); }
-            }, function (e) {
-              lastErr = e;
-              if (!done && --left === 0) { done = true; reject(e); }
-            });
-          });
-        });
-      }
-      var tasks = [sameOrigin()];
-      // 网易云试听版、以及 QQ/酷狗这类拿不到直链的源，都并行 B站完整版兜底。
-      // 只有显式 noBiliFallback（避免循环）才不并入。
-      if (!(track && track.noBiliFallback)) tasks.push(Source.biliMeta(track));
-      return firstValid(tasks).catch(function (e1) {
-        // 同源与B站都失败：再给 Worker/Meting 一次机会（弱网抖动恢复），仍失败才判死。
+      // v27.9.0：取消 B站自动回退竞速。此前 B站搜索 ~1.7s 远快于网易云/酷我直链解析
+      // （6-10s），导致点播网易云却总是 B站先赢、左下角显示"B站完整版"。
+      // 现在严格按所选音源解析：同源 → Worker → Meting 串行，失败如实报错；
+      // 用户想要 B站完整版请手动点播放器上的 B站按钮（useBiliFull），不再静默串源。
+      return sameOrigin().catch(function (e1) {
         return worker().catch(function (e2) {
           return meting().catch(function (e3) {
             var err = new Error('该音源暂无可用直链');
-            var definitiveRe = /同源未解析到直链|无可用音源|无可用直链|unknown song|Worker 无直链/i;
+            var definitiveRe = /同源未解析到直链|无可用音源|无可用直链|unknown song|Worker 无直链|未解析到同名/i;
             var networkRe = /network|failed to fetch|timeout|超时|abort|http\s*[45]\d\d/i;
             var noSrc = [e1, e2, e3].some(function (x) {
               var m = String((x && x.message) || x || '');

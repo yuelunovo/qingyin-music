@@ -2,9 +2,10 @@
 (function (global) {
   'use strict';
   var DB_NAME = 'qingyin-cache-v1';
-  var VERSION = 2;
+  var VERSION = 3;
   // chunks：音频分段缓存，弱网下逐段下载+断点续传，避免整首下载超时失败
-  var STORES = ['tracks', 'covers', 'lyrics', 'search', 'chunks'];
+  // urls：直链解析结果缓存（短 TTL），避免每次播放都等 6-10s 的上游解析
+  var STORES = ['tracks', 'covers', 'lyrics', 'search', 'chunks', 'urls'];
   var db = null;
 
   function open() {
@@ -121,6 +122,21 @@
     },
     putSearch: function (q, tracks) {
       return DB.put('search', { q: q, tracks: tracks, at: Date.now() }).catch(function () {});
+    },
+
+    /* 直链缓存：直链带时效签名，短 TTL 过期即重解析。
+       v27.9.0：网易云/酷我上游解析要 6-10s，缓存后二次播放秒开。 */
+    getUrl: function (key, ttl) {
+      return DB.get('urls', key).then(function (row) {
+        if (!row || !row.url) return null;
+        if (Date.now() - row.at > (ttl || 1800000)) return null;  // 默认 30 分钟
+        return row;
+      }).catch(function () { return null; });
+    },
+    putUrl: function (key, meta) {
+      return DB.put('urls', { id: key, url: meta.url, pic: meta.pic || '', lrc: meta.lrc || '',
+        br: meta.br || 0, from: meta.from || '', bvid: meta.bvid || '', cid: meta.cid || '',
+        title: meta.title || '', at: Date.now() }).catch(function () {});
     }
   };
 

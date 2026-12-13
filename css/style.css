@@ -277,6 +277,12 @@ svg{width:20px;height:20px;fill:none;stroke:currentColor;stroke-width:1.8;stroke
 .icon-btn.small svg{width:17px;height:17px}
 .icon-btn.on{color:var(--accent)}
 .fav-btn.on svg{fill:var(--accent);stroke:var(--accent)}
+/* 缓存进度：按钮上直接显示环形进度 + 百分比数字，不再只在左下角状态栏提示 */
+.cache-btn{position:relative}
+.cache-btn .cache-pct{display:none;position:absolute;inset:0;place-items:center;font-size:10px;font-weight:700;font-variant-numeric:tabular-nums;color:var(--accent);line-height:1}
+.cache-btn.caching svg{display:none}
+.cache-btn.caching .cache-pct{display:grid}
+.cache-btn.caching::before{content:'';position:absolute;inset:3px;border-radius:50%;background:conic-gradient(var(--accent) calc(var(--pct,0)*1%),transparent 0);-webkit-mask:radial-gradient(circle,transparent 55%,#000 57%);mask:radial-gradient(circle,transparent 55%,#000 57%);opacity:.55;pointer-events:none}
 .p-center{display:flex;flex-direction:column;align-items:center;gap:7px;min-width:0}
 .p-controls{display:flex;align-items:center;gap:9px}
 .play-btn{

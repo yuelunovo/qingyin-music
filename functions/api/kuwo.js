@@ -165,7 +165,7 @@ function matchesQuery(info, q) {
 
 async function oiapi(key, br) {
   var u = 'https://oiapi.net/api/Kuwo?msg=' + encodeURIComponent(key) + '&n=1&br=' + br;
-  var r = await withTimeout(fetch(u, { headers: { 'User-Agent': UA } }), 9000);
+  var r = await withTimeout(fetch(u, { headers: { 'User-Agent': UA } }), 6000);
   var d = await r.json();
   return d && d.data && d.data.url ? d.data : null;
 }
@@ -173,7 +173,7 @@ async function oiapi(key, br) {
 async function verifyAudio(url) {
   var r = await withTimeout(fetch(url, {
     headers: { 'Range': 'bytes=0-1023', 'Referer': 'https://www.kuwo.cn/', 'User-Agent': UA }
-  }), 9000);
+  }), 6000);
   if (r.status !== 200 && r.status !== 206) return false;
   var buf = await r.arrayBuffer();
   if (!buf || buf.byteLength < 4) return false;
@@ -200,20 +200,19 @@ function firstValid(tasks) {
 }
 
 async function kuwoUrl(id, name, artist, br) {
-  // oiapi 的 br 不是固定码率档位（同一数字对不同歌返回不同格式），实测 8/1 多为完整 FLAC，
-  // 4/7 多为完整 MP3/OGG，5 经常 410。按「先完整、再高码率」排序，逐档做音频魔数校验。
-  var order = br === 'lossless' ? [8, 1, 9, 4]
-    : (br === 'standard' ? [4, 7, 8, 1] : [8, 4, 1, 7]);
+  // oiapi 的 br 不是固定码率档位（同一数字对不同歌返回不同格式），实测 8 多为完整 FLAC，
+  // 4 多为 MP3/OGG。v27.9.0：EdgeOne 海外出口访问 oiapi.net 很慢，原来 3 key × 4 档 = 12
+  // 个并发请求要等最慢的回来，实测单此步 10.7s。压到 2 key × 2 档 = 4 个，且超时收紧。
+  var order = br === 'lossless' ? [8, 4] : (br === 'standard' ? [4, 8] : [8, 4]);
   var first = strip(artist).split(/[\/、,]/)[0];
   // 去掉「(旧版)-原曲：…」这类尾巴，先用短歌名重新解析，成功率高很多
   var shortName = strip(name).replace(/[（(【\[《].*?[）)】\]》]/g, '').split(/[-—]/)[0].trim() || strip(name);
   var keys = [];
   if (shortName && first) keys.push(shortName + ' ' + first);
   if (shortName) keys.push(shortName);
-  if (name && name !== shortName) keys.push(name);
   if (!keys.length) return null;
   var tasks = [];
-  // 每个关键词 × 每档音质并发试，谁先拿到「同名 + 音频字节有效」的直链就用谁
+  // 并行发出，谁先拿到「同名 + 音频字节有效」的直链就用谁
   for (var k = 0; k < keys.length; k++) {
     for (var i = 0; i < order.length; i++) {
       (function (key, bitrate) {
@@ -224,7 +223,7 @@ async function kuwoUrl(id, name, artist, br) {
           if (!(await verifyAudio(url))) return null;
           return {
             url: url,
-            br: Number(info.bitrate) ? Number(info.bitrate) * 1000 : ({ 8: 999000, 1: 999000, 4: 320000, 7: 128000 }[bitrate] || 128000),
+            br: Number(info.bitrate) ? Number(info.bitrate) * 1000 : ({ 8: 999000, 4: 320000 }[bitrate] || 128000),
             title: info.song,
             artist: info.singer,
             pic: info.picture ? safe(info.picture) : ''

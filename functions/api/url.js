@@ -22,14 +22,21 @@ async function neteaseUrl(id, br) {
   // 关键：网易云对所有直链端点在 EdgeOne 出口均返回 code:404 url:null（GET/POST/带Cookie 都实测无效），
   // 而 Cloudflare Worker 出口的 POST 老端点能拿到真实直链。优先经 Worker 网关解析，
   // 前端仍只请求同源 /api/url，Worker 国内可达且只作服务端上游，波动时再回退 EdgeOne 直连。
+  // v27.9.0：Worker 明确返回 error（VIP/版权限制）说明该 id 就是无直链，重试只会白等 ~4-5s；
+  // 只在真正网络异常时才重试一次，且超时从 15s 降到 8s。
+  var workerNetworkErr = false;
   for (var wa = 0; wa < 2; wa++) {
     try {
       var w = await fetch(WORKER + '/?a=url&server=netease&id=' + encodeURIComponent(id) + '&br=' + encodeURIComponent(br), {
-        headers: { 'User-Agent': UA }, signal: AbortSignal.timeout ? AbortSignal.timeout(15000) : undefined
+        headers: { 'User-Agent': UA }, signal: AbortSignal.timeout ? AbortSignal.timeout(8000) : undefined
       });
       var wd = await w.json();
       if (wd && wd.url) return { url: safe(wd.url), br: wd.br || LEVEL_BR[br] || 320000 };
-    } catch (e) { /* Worker 波动，重试一次 */ }
+      // 明确无直链：不再重试，直接进 EdgeOne 直连兜底
+      if (wd && wd.error) break;
+    } catch (e) { workerNetworkErr = true; }
+    if (!workerNetworkErr) break;
+    workerNetworkErr = false;
   }
 
   // EdgeOne 直连兜底：按所选音质逐级降级（部分 id/出口仍可能成功）

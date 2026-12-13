@@ -10,7 +10,7 @@
    用户会一直跑旧代码（改了像没改）。navigate 走网络优先，本段 inline 脚本
    每次都能拿到最新，发现 SW shell 缓存版本落后就强制注销+清缓存+重载一次。 */
 (function(){
-  var APP_VER = '27.8.0';
+  var APP_VER = '27.9.0';
   window.APP_VER = APP_VER;   // 供左下角版本号显示复用，单一数据源
   if (!('serviceWorker' in navigator)) return;
   try {
@@ -34,7 +34,7 @@
 })();
 </script>
 <link rel="manifest" href="manifest.webmanifest">
-<link rel="stylesheet" href="css/style.css?v=27.8.0">
+<link rel="stylesheet" href="css/style.css?v=27.9.0">
 <title>轻音 · 免费听歌</title>
 </head>
 <body>
@@ -88,7 +88,7 @@
     <div class="side-foot">
       <div class="net-chip" id="netChip"><span class="net-dot"></span><span id="netText">在线</span></div>
       <p class="side-note">免费 · 免登录 · 高质</p>
-      <p class="ver-line">版本 v<span class="ver-num">27.8.0</span></p>
+      <p class="ver-line">版本 v<span class="ver-num">27.9.0</span></p>
     </div>
   </aside>
 
@@ -145,7 +145,7 @@
     <button class="icon-btn quality-btn" id="btnQuality" aria-label="音质" title="音质：标准"><svg><use href="#i-quality"/></svg><em id="qualityText">标准</em></button>
     <button class="icon-btn" id="btnBili" aria-label="B站完整版" title="换用B站完整版（绕开试听限制）"><svg><use href="#i-video"/></svg></button>
     <button class="icon-btn" id="btnDownload" aria-label="下载音乐" title="下载音乐"><svg><use href="#i-export"/></svg></button>
-    <button class="icon-btn" id="btnCache" aria-label="缓存歌曲" title="缓存到本地"><svg><use href="#i-download"/></svg></button>
+    <button class="icon-btn cache-btn" id="btnCache" aria-label="缓存歌曲" title="缓存到本地"><svg><use href="#i-download"/></svg><span class="cache-pct"></span></button>
     <button class="icon-btn" id="btnLyric" aria-label="歌词" title="歌词"><svg><use href="#i-lyric"/></svg></button>
     <div class="volume">
       <button class="icon-btn small" id="btnMute" aria-label="静音"><svg><use href="#i-volume"/></svg></button>
@@ -240,13 +240,13 @@
       <button class="icon-btn" id="imBili" aria-label="B站完整版" title="换用B站完整版（绕开试听限制）"><svg><use href="#i-video"/></svg></button>
       <button class="icon-btn" id="imFav" aria-label="收藏" title="收藏"><svg><use href="#i-heart"/></svg></button>
       <button class="icon-btn" id="imDownload" aria-label="下载音乐" title="下载音乐"><svg><use href="#i-export"/></svg></button>
-      <button class="icon-btn" id="imCache" aria-label="缓存歌曲" title="缓存到本地"><svg><use href="#i-download"/></svg></button>
+      <button class="icon-btn cache-btn" id="imCache" aria-label="缓存歌曲" title="缓存到本地"><svg><use href="#i-download"/></svg><span class="cache-pct"></span></button>
       <div class="volume"><button class="icon-btn small" id="imMute" aria-label="静音"><svg><use href="#i-volume"/></svg></button><input type="range" id="imVolume" min="0" max="100" value="80" aria-label="音量"></div>
     </div>
   </footer>
 </div>
 
-<span class="ver-float" id="verFloat" aria-hidden="true">v27.8.0</span>
+<span class="ver-float" id="verFloat" aria-hidden="true">v27.9.0</span>
 
 <div class="toast" id="toast" role="status" aria-live="polite"></div>
 
@@ -255,13 +255,13 @@
    本地 / HTTP 部署留空即可，缓存会直连音源。 */
 window.QINGYIN_CACHE_WORKER = 'https://cache.yuelunovo.dpdns.org/';
 </script>
-<script src="js/source.js?v=27.8.0"></script>
-<script src="js/db.js?v=27.8.0"></script>
-<script src="js/app.js?v=27.8.0"></script>
+<script src="js/source.js?v=27.9.0"></script>
+<script src="js/db.js?v=27.9.0"></script>
+<script src="js/app.js?v=27.9.0"></script>
 <script>
 /* 版本号显示：桌面侧栏 .ver-num 与移动端 .ver-float 统一从 APP_VER 读取 */
 (function () {
-  var v = 'v' + (window.APP_VER || '27.8.0');
+  var v = 'v' + (window.APP_VER || '27.9.0');
   var num = document.querySelector('.ver-num');
   if (num) num.textContent = v.slice(1);
   var fl = document.getElementById('verFloat');
