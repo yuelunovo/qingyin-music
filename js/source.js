@@ -261,25 +261,28 @@
   /* B站完整版搜索：并入主搜索结果，标记为 s='bilibili'。
      服务端按歌名/歌手/时长相关度排序并剔除伴奏，这里只做清洗与兜底。
      失败一律返回空数组，绝不影响网易云主结果。 */
-  function biliSearch(keyword, limit) {
+  function biliSearch(keyword, limit, page) {
     var q = encodeURIComponent(keyword);
-    var api = '/api/bili?a=search&q=' + q + '&title=' + q + '&p=1';
+    page = page || 1;
+    var api = '/api/bili?a=search&q=' + q + '&title=' + q + '&p=' + page;
     return withTimeout(fetch(api, { cache: 'no-store' }).then(function (r) { return r.json(); }), TIMEOUT)
       .then(function (d) {
         var list = (d && d.tracks) || [];
         var inst = /(伴奏|纯音乐|纯音|无人声|karaoke|instrumental|消音|乐器版|架子鼓|鼓谱|打鼓|爵士鼓|钢琴版|吉他版|弹唱|乐器演奏|教学|教程|舞蹈|跳舞|跳操|dj版|dj混音|remix|降调|升调|加速|慢速|sped|slowed)/i;
         var seen = {};
-        return list.filter(function (t) {
+        var out = list.filter(function (t) {
           if (!t || !t.id || !t.n || inst.test(t.n)) return false;
           if (seen[t.id]) return false;
           seen[t.id] = 1; return true;
-        }).slice(0, limit || 8).map(function (t) {
+        }).slice(0, limit || 30).map(function (t) {
           return {
             id: String(t.id), n: strip(t.n), a: strip(t.a || 'B站UP主'),
             al: 'B站 · 完整版', d: Number(t.d) || 0, s: 'bilibili',
             pic: biliPic(t.pic || ''), bvid: String(t.id), t: []
           };
         });
+        out.total = Number(d && d.total) || out.length;
+        return out;
       }).catch(function () { return []; });
   }
 
@@ -289,35 +292,38 @@
 
   /* 酷我搜索：r.s 官方接口同源代理。结果只带 rid，播放时再用歌名+歌手重新解析，
      由服务端做同名校验与音频魔数校验，避免伴奏/串歌。 */
-  function kuwoSearch(keyword, limit) {
-    var api = '/api/kuwo?a=search&q=' + encodeURIComponent(keyword) + '&p=1&n=' + (limit || 12);
+  function kuwoSearch(keyword, limit, page) {
+    page = page || 1;
+    var api = '/api/kuwo?a=search&q=' + encodeURIComponent(keyword) + '&p=' + page + '&n=' + (limit || 30);
     return withTimeout(fetch(api, { cache: 'no-store' }).then(function (r) { return r.json(); }), TIMEOUT)
       .then(function (d) {
         var list = (d && d.tracks) || [];
         var seen = {};
-        return list.filter(function (t) {
+        var out = list.filter(function (t) {
           if (!t || !t.id || !t.n || seen[t.id]) return false;
           seen[t.id] = 1;
           return true;
-        }).slice(0, limit || 12).map(function (t) {
+        }).slice(0, limit || 30).map(function (t) {
           return {
             id: String(t.id), n: strip(t.n), a: strip(t.a), al: strip(t.al),
             d: Number(t.d) || 0, s: 'kuwo', pic: urlAsHttps(t.pic || ''),
             lrc: '', t: []
           };
         });
+        out.total = Number(d && d.total) || out.length;
+        return out;
       }).catch(function () { return []; });
   }
 
   /* 多平台交错合并：主源(网易云) + 酷我 + B站 轮转插入，
-     第一屏就能看到不同音源。跨平台同名同歌手去重，保留先出现的（主源优先）。 */
+     第一屏就能看到不同音源。去重按「音源:ID」——跨平台同名歌是不同音源的可选项，
+     不能再按歌名去重把酷我/B站歌曲整批削掉（v27.8.0）。 */
   function interleaveSources(main, extras) {
     var lists = [main || []].concat((extras || []).map(function (x) { return x || []; }));
     var idx = lists.map(function () { return 0; });
     var out = [], seen = {};
     function key(t) {
-      return String(t.n || '').toLowerCase().replace(/\s|\(|\)|（|）|\[|\]/g, '').slice(0, 24) + '|' +
-        String(t.a || '').toLowerCase().split(/[\/、,]/)[0].slice(0, 12);
+      return (String(t.s || 'netease')) + ':' + String(t.id || t.n || '');
     }
     function add(t) {
       var k = key(t);
@@ -421,16 +427,26 @@
     },
 
     /* 关键词搜索：同源 EdgeOne 函数（网易云官方接口，直连稳定无限额）为第一路，
-       酷我/B站并行流式返回。page 从 1 开始，翻页只走网易云主曲库。 */
+       酷我/B站并行流式返回。page 从 1 开始，第一页并入辅助音源，翻页只走网易云主曲库。
+       onlySrc（v27.8.0）：筛选到某个辅助音源后点"加载更多"，只翻该音源的下一页，
+       不再把网易云混进来。 */
     /* onBatch(src, tracks)：流式搜索回调，任一音源解析成功就立即回调，
        前端可边到边显示，不必等最慢的平台（v27.5.0）。最终仍 resolve 合并结果。 */
-    search: function (keyword, page, limit, onBatch) {
+    search: function (keyword, page, limit, onBatch, onlySrc) {
       page = page || 1;
       limit = limit || 30;
       var kw = String(keyword || '').trim();
       if (!kw) return Promise.resolve([]);
       var q = encodeURIComponent(kw);
       var emit = typeof onBatch === 'function' ? onBatch : function () {};
+
+      // 单音源翻页：筛选酷我/B站后加载更多，只请求该源，结果带 .total
+      if (onlySrc === 'kuwo') {
+        return kuwoSearch(kw, limit, page).then(function (t) { emit('kuwo', t); return t; });
+      }
+      if (onlySrc === 'bilibili') {
+        return biliSearch(kw, limit, page).then(function (t) { emit('bilibili', t); return t; });
+      }
 
       function parseTracks(text) {
         var d = unwrap(text);
@@ -456,8 +472,8 @@
       // 网易云主源 + 酷我 + B站完整版。第一页才并入辅助音源，翻页只走网易云主曲库。
       // 咪咕因海外出口地区版权限制（440001）已下线。
       var streams = page === 1 ? [
-        kuwoSearch(kw, 10).then(function (t) { emit('kuwo', t); return t; }),
-        biliSearch(kw, 8).then(function (t) { emit('bilibili', t); return t; })
+        kuwoSearch(kw, 30).then(function (t) { emit('kuwo', t); return t; }),
+        biliSearch(kw, 30).then(function (t) { emit('bilibili', t); return t; })
       ] : [];
       // 各路内部吞掉自身错误，Promise.all 只等"已完成"的流，不让单路失败拖垮整体。
       var extraP = streams.length

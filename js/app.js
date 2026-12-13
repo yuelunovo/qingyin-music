@@ -593,6 +593,9 @@
     var loading = S.searching && !S.results.length
       ? '<div style="margin-top:14px">' + '<div class="skel"></div>'.repeat(6) + '</div>' : '';
     var source = S.fromCache ? '此前缓存 · 离线可听' : (S.searching ? '正在搜索全网…' : '全网实时结果');
+    // 加载更多按钮的数量：筛选态按该音源显示，避免"筛选酷我9首却写全部71首"
+    var moreShown = S.srcFilter === 'all' ? S.results.length : shown.length;
+    var moreTotal = S.srcFilter === 'all' ? S.searchTotal : ((S.srcTotals && S.srcTotals[S.srcFilter]) || shown.length);
     var srcOpts = [['all', '全部'], ['netease', '网易云'], ['kuwo', '酷我'], ['bilibili', 'B站']];
     var filterBar = S.results.length ? '<div class="src-filter" role="group" aria-label="按音源筛选">' +
       srcOpts.map(function (o) {
@@ -609,7 +612,7 @@
       ((S.results.length && !shown.length) ? emptyState('该音源暂无结果', '点上面的「全部」看其他音源。', 'i-search') : '') +
       (S.searching && S.results.length ? '<p style="color:var(--faint);font-size:11px;margin:14px 2px 0">正在搜索全网曲库…</p>' : '') +
       (S.searchMore ? '<div style="text-align:center;margin:18px 0 6px"><button class="more" id="loadMore"' + (S.loadingMore ? ' disabled' : '') + '>' +
-        (S.loadingMore ? '正在加载…' : '加载更多 · 已显示 ' + S.results.length + ' / ' + S.searchTotal + ' 首') + '</button></div>' : '') +
+        (S.loadingMore ? '正在加载…' : '加载更多 · 已显示 ' + moreShown + ' / ' + moreTotal + ' 首') + '</button></div>' : '') +
       '</div>';
     bindList(v);
     var chips = v.querySelectorAll('.src-chip');
@@ -625,16 +628,28 @@
     if (more) more.onclick = loadMoreResults;
   }
 
-  /* 搜索结果分页加载：追加去重后重渲染 */
+  /* 搜索结果分页加载：按当前筛选音源翻页，追加去重后重渲染。
+     筛选酷我/B站时只翻该音源（v27.8.0），不再把网易云混进来；
+     各辅助音源维护独立页码，避免与主源页码互相踩踏。 */
   function loadMoreResults() {
     if (!S.online || S.loadingMore || !S.searchMore) return;
-    var q = S.query, page = S.searchPage + 1, seq = S.searchSeq;
+    var q = S.query, seq = S.searchSeq;
+    var src = S.srcFilter;
+    var onlySrc = (src === 'kuwo' || src === 'bilibili') ? src : '';
+    var page;
+    if (onlySrc) {
+      S.srcPages = S.srcPages || { kuwo: 1, bilibili: 1 };
+      page = (S.srcPages[onlySrc] || 1) + 1;
+    } else {
+      page = S.searchPage + 1;
+    }
     S.loadingMore = true;
     renderSearch();
-    Source.search(q, page, 50).then(function (more) {
+    Source.search(q, page, 50, null, onlySrc).then(function (more) {
       if (seq !== S.searchSeq) return;
       S.loadingMore = false;
-      S.searchPage = page;
+      if (onlySrc) S.srcPages[onlySrc] = page;
+      else S.searchPage = page;
       var seen = {};
       S.results.forEach(function (t) { seen[trackKey(t)] = 1; });
       filterDead(more || []).forEach(function (t) {
@@ -665,6 +680,8 @@
     S.fromCache = false;
     S.results = [];
     S.searchTotal = 0; S.searchPage = 0; S.searchMore = false; S.loadingMore = false;
+    S.srcPages = { kuwo: 1, bilibili: 1 };  // 各辅助音源独立翻页计数
+    S.srcTotals = {};                       // 各音源独立总数，供筛选态按钮文案使用
     var seen = {};          // 跨批次去重（key = 来源:ID）
     var remoteStarted = false;
     renderSearch();
@@ -697,6 +714,9 @@
         S.results = [];
         seen = {};
         S.fromCache = false;
+      }
+      if (src && (src === 'kuwo' || src === 'bilibili' || src === 'netease')) {
+        S.srcTotals[src] = Number(batch && batch.total) || (batch && batch.length) || 0;
       }
       filterDead(batch || []).forEach(function (t) {
         var k = trackKey(t);
