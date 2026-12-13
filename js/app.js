@@ -593,9 +593,13 @@
     var loading = S.searching && !S.results.length
       ? '<div style="margin-top:14px">' + '<div class="skel"></div>'.repeat(6) + '</div>' : '';
     var source = S.fromCache ? '此前缓存 · 离线可听' : (S.searching ? '正在搜索全网…' : '全网实时结果');
-    // 加载更多按钮的数量：筛选态按该音源显示，避免"筛选酷我9首却写全部71首"
+    // 加载更多按钮的数量与可用性：筛选态按该音源独立记录，避免一个音源加载失败
+    // 就把其它音源的"加载更多"也一起关掉。
     var moreShown = S.srcFilter === 'all' ? S.results.length : shown.length;
     var moreTotal = S.srcFilter === 'all' ? S.searchTotal : ((S.srcTotals && S.srcTotals[S.srcFilter]) || shown.length);
+    var canMore = S.srcFilter === 'all' || S.srcFilter === 'netease'
+      ? S.searchMore
+      : (S.srcMore && S.srcMore[S.srcFilter] !== undefined ? S.srcMore[S.srcFilter] : true);
     var srcOpts = [['all', '全部'], ['netease', '网易云'], ['kuwo', '酷我'], ['bilibili', 'B站']];
     var filterBar = S.results.length ? '<div class="src-filter" role="group" aria-label="按音源筛选">' +
       srcOpts.map(function (o) {
@@ -611,7 +615,7 @@
       ((!S.results.length && !S.searching) ? emptyState('没有找到相关歌曲', '换个关键词试试，或检查网络连接。', 'i-search') : '') +
       ((S.results.length && !shown.length) ? emptyState('该音源暂无结果', '点上面的「全部」看其他音源。', 'i-search') : '') +
       (S.searching && S.results.length ? '<p style="color:var(--faint);font-size:11px;margin:14px 2px 0">正在搜索全网曲库…</p>' : '') +
-      (S.searchMore ? '<div style="text-align:center;margin:18px 0 6px"><button class="more" id="loadMore"' + (S.loadingMore ? ' disabled' : '') + '>' +
+      (canMore ? '<div style="text-align:center;margin:18px 0 6px"><button class="more" id="loadMore"' + (S.loadingMore ? ' disabled' : '') + '>' +
         (S.loadingMore ? '正在加载…' : '加载更多 · 已显示 ' + moreShown + ' / ' + moreTotal + ' 首') + '</button></div>' : '') +
       '</div>';
     bindList(v);
@@ -648,22 +652,29 @@
     Source.search(q, page, 50, null, onlySrc).then(function (more) {
       if (seq !== S.searchSeq) return;
       S.loadingMore = false;
-      if (onlySrc) S.srcPages[onlySrc] = page;
-      else S.searchPage = page;
+      var added = 0;
       var seen = {};
       S.results.forEach(function (t) { seen[trackKey(t)] = 1; });
       filterDead(more || []).forEach(function (t) {
         var k = trackKey(t);
-        if (!seen[k]) { seen[k] = 1; S.results.push(t); }
+        if (!seen[k]) { seen[k] = 1; S.results.push(t); added++; }
       });
-      S.searchMore = more && more.length > 0 && S.results.length < S.searchTotal;
+      if (onlySrc) {
+        S.srcPages[onlySrc] = page;
+        // 该源返回空 / 只返回重复 → 下次不再翻（但只关掉这一个源）
+        S.srcMore[onlySrc] = added > 0;
+      } else {
+        S.searchPage = page;
+        S.searchMore = more && more.length > 0 && S.results.length < S.searchTotal;
+      }
       S.results.sort(function (a, b) { return (a.fee === 1 ? 1 : 0) - (b.fee === 1 ? 1 : 0); });
       renderSearch();
       CacheDB.putSearch(q, S.results);
     }).catch(function () {
       if (seq !== S.searchSeq) return;
       S.loadingMore = false;
-      S.searchMore = false;
+      if (onlySrc) S.srcMore[onlySrc] = false;  // 仅关掉该源，不影响其它音源
+      else S.searchMore = false;
       renderSearch();
       toast('加载更多失败，请稍后重试');
     });
@@ -682,6 +693,7 @@
     S.searchTotal = 0; S.searchPage = 0; S.searchMore = false; S.loadingMore = false;
     S.srcPages = { kuwo: 1, bilibili: 1 };  // 各辅助音源独立翻页计数
     S.srcTotals = {};                       // 各音源独立总数，供筛选态按钮文案使用
+    S.srcMore = {};                         // 各音源是否还能加载更多（独立，互不干扰）
     var seen = {};          // 跨批次去重（key = 来源:ID）
     var remoteStarted = false;
     renderSearch();
