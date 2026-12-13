@@ -471,10 +471,16 @@
           return { url: urlAsHttps(d.url), pic: pic, lrc: track.lrc || '', br: d.br };
         });
       }
+      // 自动降级 B站只针对网易云试听版（绕开 30s 试听）。
+      // QQ/酷狗是用户明确选的音源，解析失败必须如实报错，绝不能偷换成 B站视频声音。
+      var allowBiliFallback = server === 'netease' && !(track && track.noBiliFallback);
       return sameOrigin().catch(function () {
         return sameOrigin().catch(function () {   // 同源二次尝试（抖动恢复）
           return worker().catch(function () {      // Worker 兜底（短超时）
-            return meting().catch(function () { return Source.biliMeta(track); });
+            return meting().catch(function () {
+              if (allowBiliFallback) return Source.biliMeta(track);
+              throw new Error('该音源暂无可用直链');
+            });
           });
         });
       });
