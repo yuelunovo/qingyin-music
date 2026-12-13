@@ -407,9 +407,9 @@
         return tracks;
       }
       function legacy() {
-        // 同源失败直接走 JSONP/酷狗兜底：Worker 域名在国内常 QUIC 超时，
-        // 加它只会让搜索转圈十几秒（日志里 QUIC_NETWORK_IDLE_TIMEOUT）。
-        return searchFallback(q, page, limit);
+        // QQ音乐/酷狗免费直链已确认全网失效，按用户要求彻底移除，不再作为网易云失败兜底。
+        // 同源偶发抖动交给 fetchRetry 重试；仍失败则返回空，由 B站流补足结果。
+        return [];
       }
 
       var api = '/api/search?q=' + q + '&p=' + page + '&n=' + limit;
@@ -418,11 +418,10 @@
       }).then(parseTracks).catch(function () { return legacy(); })
         .then(function (tracks) { emit('netease', tracks); return tracks; });
 
-      // 四路音源并行搜索，每路返回立即 emit（谁先加载出来先显示谁）。
-      // 第一页才并入 QQ/酷狗/B站，翻页只走网易云主曲库。
+      // 两路音源并行搜索，每路返回立即 emit（谁先加载出来先显示谁）：网易云主源 + B站完整版。
+      // QQ音乐/酷狗因免费直链全网失效已从搜索源中移除（v27.5.1）。
+      // 第一页才并入 B站，翻页只走网易云主曲库。
       var streams = page === 1 ? [
-        qqSearch(q, 1, Math.min(limit, 12)).then(function (t) { emit('tencent', t); return t; }),
-        kgSearch(q, 1, Math.min(limit, 12)).then(function (t) { emit('kugou', t); return t; }),
         biliSearch(kw, 8).then(function (t) { emit('bilibili', t); return t; })
       ] : [];
       // 各路内部吞掉自身错误，Promise.all 只等"已完成"的流，不让单路失败拖垮整体。
@@ -431,11 +430,9 @@
         : Promise.resolve([]);
       return Promise.all([mainP, extraP]).then(function (both) {
         var main = both[0] || [];
-        var extras = both[1] || [[], [], []];
-        var qq = extras[0] || [], kg = extras[1] || [], bili = extras[2] || [];
-        // 各平台交错插入前排：网易云 → QQ → 酷狗 → B站 轮转。
-        var out = interleaveSources(main, [qq, kg, bili]);
-        out.total = (Number(main.total) || main.length) + qq.length + kg.length + bili.length;
+        var bili = (both[1] || [])[0] || [];
+        var out = interleaveSources(main, [bili]);
+        out.total = (Number(main.total) || main.length) + bili.length;
         return out;
       });
     },

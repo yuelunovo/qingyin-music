@@ -1,6 +1,6 @@
 /* 轻音 Service Worker — 静态资源缓存，弱网与离线秒开 */
-var CACHE = 'qingyin-shell-27.5.0';
-var IMG_CACHE = 'qingyin-covers-27.5.0';
+var CACHE = 'qingyin-shell-27.5.1';
+var IMG_CACHE = 'qingyin-covers-27.5.1';
 var SHELL = [
   './', './index.html', './manifest.webmanifest', './icon.svg',
   './css/style.css', './js/source.js', './js/db.js', './js/app.js',
@@ -32,6 +32,11 @@ self.addEventListener('fetch', function (e) {
   // 必须在下面的 /api/ 排除规则之前处理（/api/pic 也走这里）。
   if (/^\/api\/pic(\?|$)/i.test(url.pathname + url.search) ||
       /\.(jpg|jpeg|png|webp|gif)(\?|$)/i.test(url.pathname)) {
+    // 跨域图床（B站 i1.hdslb.com、网易云官方图床等）：SW 不代理、不缓存。
+    // img 标签的 no-cors 请求本可直接加载，但 SW 里 fetch(req) 会触发 CORS 拒绝，
+    // catch 回落到未命中的 hit=undefined → respondWith(undefined) 抛
+    // "Failed to convert value to 'Response'" 疯狂刷屏，甚至拖垮页面资源加载。
+    if (url.origin !== self.location.origin) return;
     e.respondWith(caches.open(IMG_CACHE).then(function (c) {
       return c.match(req).then(function (hit) {
         var net = fetch(req).then(function (r) {

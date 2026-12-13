@@ -81,7 +81,12 @@
     if (Date.now() - ts > DEAD_TTL) { delete S.deadSources[key]; save('qy.deadsources', S.deadSources); return false; }
     return true;
   }
-  function filterDead(list) { return (list || []).filter(function (t) { return !isDeadSource(t); }); }
+  /* 已下线音源：QQ音乐/酷狗免费直链全网失效，v27.5.1 起从搜索源中彻底移除。
+     只用显式 s 字段判断，避免误伤无 s 标记的内置曲库/老数据（trackKey 默认 tencent）。 */
+  function isRemovedSrc(t) { return !!t && (t.s === 'tencent' || t.s === 'kugou'); }
+  function filterDead(list) {
+    return (list || []).filter(function (t) { return !isDeadSource(t) && !isRemovedSrc(t); });
+  }
   /* 确认无直链：拉黑该音源并从所有当前列表移除；若正在播它则顺延下一首。
      返回是否真的移除，供 play() 决定是否跳过"音源不可用"报错。 */
   function dropDeadSource(track) {
@@ -94,8 +99,8 @@
     S.lastList = filterDead(S.lastList);
     S.queue = filterDead(S.queue);
     S.hotChart = filterDead(S.hotChart);
-    S.favorites = filterDead(S.favorites); save('qy.favorites', S.favorites);
-    S.recent = filterDead(S.recent); save('qy.recent', S.recent);
+    // 收藏/最近不动：用户要的是从搜索结果剔除播不了的音源，不是删掉收藏。
+    // 这些曲目点播时会走 B站完整版竞速兜底，通常仍可播放。
     if (S.query) CacheDB.putSearch(S.query, S.results);
     toast('已移除无法播放的音源：' + String(track.n || '').slice(0, 18));
     if (wasCurrent) {
@@ -576,17 +581,18 @@
         '<p style="color:var(--muted);font-size:12px;margin:0">输入歌名或歌手，全网实时搜索。热门与小众一视同仁；搜过的词会留下缓存，断网也能找。</p></div>';
       return;
     }
-    // 音源筛选：按当前选择过滤列表，统计各音源数量
-    var counts = { all: S.results.length, netease: 0, tencent: 0, kugou: 0, bilibili: 0 };
-    S.results.forEach(function (t) { var s = t.s || 'tencent'; if (counts[s] !== undefined) counts[s]++; });
+    // 音源筛选：按当前选择过滤列表，统计各音源数量（QQ/酷狗已下线，v27.5.1）
+    var counts = { all: S.results.length, netease: 0, bilibili: 0 };
+    if (S.srcFilter !== 'all' && counts[S.srcFilter] === undefined) S.srcFilter = 'all';
+    S.results.forEach(function (t) { var s = t.s; if (counts[s] !== undefined) counts[s]++; });
     var shown = S.srcFilter === 'all' ? S.results : S.results.filter(function (t) {
-      return (t.s || 'tencent') === S.srcFilter;
+      return t.s === S.srcFilter;
     });
     S.lastList = shown.slice();
     var loading = S.searching && !S.results.length
       ? '<div style="margin-top:14px">' + '<div class="skel"></div>'.repeat(6) + '</div>' : '';
     var source = S.fromCache ? '此前缓存 · 离线可听' : (S.searching ? '正在搜索全网…' : '全网实时结果');
-    var srcOpts = [['all', '全部'], ['netease', '网易云'], ['bilibili', 'B站'], ['tencent', 'QQ音乐'], ['kugou', '酷狗']];
+    var srcOpts = [['all', '全部'], ['netease', '网易云'], ['bilibili', 'B站']];
     var filterBar = S.results.length ? '<div class="src-filter" role="group" aria-label="按音源筛选">' +
       srcOpts.map(function (o) {
         var n = counts[o[0]];
