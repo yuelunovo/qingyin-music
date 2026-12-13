@@ -33,11 +33,13 @@ async function neteaseLyric(id) {
 /* 酷我官方 H5 歌词：data.lrclist[] = {lineLyric, time(秒)} → LRC。
    偶发返回 data=null（上游限流），调用方会回退 auto。 */
 async function kuwoLyric(id) {
-  var u = 'https://m.kuwo.cn/newh5/singles/songinfoandlrc?musicId=' + encodeURIComponent(id);
-  // 酷我 H5 偶发返回 data=null（约 1/4 概率），重试一次消除抖动
+  // 酷我 H5 偶发返回 data=null（实测约 40% 概率），带随机参数重试 3 次。
+  // 前端歌词有 IndexedDB 缓存，成功一次后本地永久可用，故重试成本可接受。
   var list = [];
-  for (var attempt = 0; attempt < 2 && !list.length; attempt++) {
+  for (var attempt = 0; attempt < 3 && !list.length; attempt++) {
     try {
+      var u = 'https://m.kuwo.cn/newh5/singles/songinfoandlrc?musicId=' + encodeURIComponent(id) +
+        '&_=' + Date.now() + attempt;
       var r = await fetch(u, { headers: { 'User-Agent': UA, 'Referer': 'https://www.kuwo.cn/' } });
       var d = await r.json();
       list = (d && d.data && d.data.lrclist) || [];
