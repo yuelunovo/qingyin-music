@@ -251,6 +251,60 @@
   }
   window.QYTheme = { list: THEMES, apply: applyTheme, current: function () { return load('qy.theme', 'default'); } };
 
+  /* 国产 ROM 的后台策略无法靠代码绕过，这里把必要开关做成可诊断、可一键跳转的引导 */
+  function mediaHelpHTML() {
+    if (MediaCtl.isNative) {
+      return '<div class="section media-help" id="mediaHelp">' +
+        '<div class="section-head"><h2>状态栏播放控制<small>歌名 / 封面 / 播放切歌 · 后台不被杀</small></h2></div>' +
+        '<div class="mh-body">' +
+          '<div class="mh-status" id="mhStatus">正在检测…</div>' +
+          '<div class="mh-actions">' +
+            '<button class="btn ghost" data-mh="notify">开启通知</button>' +
+            '<button class="btn ghost" data-mh="battery">电池不优化</button>' +
+            '<button class="btn ghost" data-mh="autostart">自启动设置</button>' +
+          '</div>' +
+          '<p class="mh-tip" id="mhTip"></p>' +
+        '</div></div>';
+    }
+    if (!('mediaSession' in navigator)) {
+      return '<div class="section media-help"><div class="section-head"><h2>状态栏播放控制</h2></div>' +
+        '<div class="mh-body"><p class="mh-tip">当前浏览器不支持系统媒体控件。建议用 Chrome 或 Edge 打开本站，播放后即可在下拉状态栏看到控制按钮。</p></div></div>';
+    }
+    return '';
+  }
+
+  function bindMediaHelp(v) {
+    var box = v.querySelector('#mediaHelp');
+    if (!box || !MediaCtl.isNative) return;
+    function refresh() {
+      MediaCtl.diagnose().then(function (d) {
+        if (!d) return;
+        var st = v.querySelector('#mhStatus'), tip = v.querySelector('#mhTip');
+        if (st) {
+          st.innerHTML = '<span class="mh-dot ' + (d.notifications ? 'ok' : 'bad') + '"></span>通知 ' +
+            (d.notifications ? '已开启' : '未开启') +
+            '<span class="mh-dot ' + (d.batteryIgnored ? 'ok' : 'bad') + '"></span>电池 ' +
+            (d.batteryIgnored ? '已放行' : '未放行') +
+            '<span class="mh-brand">' + esc(d.brandName || '') + '</span>';
+        }
+        if (tip) {
+          tip.textContent = d.notifications && d.batteryIgnored
+            ? '状态栏应显示正在播放。若仍不显示，请在最近任务里锁定本应用，并在「' + (d.brandName || '手机') + '」设置中允许自启动与后台活动。'
+            : '国产 ROM 会拦截通知和后台播放，请依次点上方按钮放行，然后在最近任务里锁定本应用。';
+        }
+      });
+    }
+    refresh();
+    box.addEventListener('click', function (e) {
+      var b = e.target && e.target.closest ? e.target.closest('[data-mh]') : null;
+      if (!b) return;
+      var k = b.getAttribute('data-mh');
+      MediaCtl.openSettings(k === 'notify' ? 'notify' : k === 'battery' ? 'battery' : 'autostart');
+      toast(k === 'notify' ? '请允许通知' : k === 'battery' ? '请选择「不优化 / 无限制」' : '请开启自启动与后台活动');
+      setTimeout(refresh, 1500);
+    });
+  }
+
   function renderDiscover() {
     var v = $('#view');
     var hot = (S.hotChart && S.hotChart.length) ? S.hotChart.slice(0, 12) : S.library.slice(0, 12);
@@ -278,6 +332,7 @@
         '<button class="more" data-goto="recent">查看全部 →</button></div>' + trackList(recent) + '</div>' : '') +
       dnaHTML() +
       themeHTML() +
+      mediaHelpHTML() +
       '<div class="section"><div class="section-head"><h2>关于轻音 · 快捷键</h2></div>' +
         '<div class="about-grid"><p style="color:var(--muted);font-size:12px;margin:0;max-width:60ch">' +
         '页面不到 100KB，无框架、无追踪。所有歌曲都通过公开接口实时搜索，没有热门/小众的差别；' +
@@ -304,6 +359,7 @@
         };
       })(themeBtns[ti]);
     }
+    bindMediaHelp(v);
     bindList(v);
   }
 
@@ -876,12 +932,16 @@
     }
     function artwork() {
       if (!S.current) return '';
-      // 始终用同源封面 API：coverUrl 在封面落库后会变成 blob:，
-      // 而 blob URL 原生端与 MediaMetadata 都读不到，会导致状态栏封面时有时无。
-      var u = coverApi(S.current);
-      var ck = (S.current.s || 'tencent') + ':' + S.current.id;
-      if (!u) u = (S.metaCache[ck] && S.metaCache[ck].pic) || '';
-      if (!u && S.current.pic && !/injahow|meting/i.test(S.current.pic)) u = S.current.pic;
+      var t = S.current;
+      var u = coverUrl(t);
+      // 封面落库后 coverUrl 可能变成 blob:，原生端与 MediaMetadata 都读不到；
+      // 退回曲库直链（Meting 会 302 到官方图），别走已确认失效的 /api/pic。
+      if (!u || /^blob:/i.test(u)) {
+        var ck = (t.s || 'tencent') + ':' + t.id;
+        u = t.pic || (S.metaCache[ck] && S.metaCache[ck].pic) || '';
+        if (u && /injahow|meting/i.test(String(u))) u = String(u).replace(/^http:\/\//, 'https://');
+      }
+      if (!u) u = coverApi(t);
       return absUrl(u);
     }
     function push(force) {
@@ -935,8 +995,32 @@
           if (isFinite(t) && audio.duration) {
             audio.currentTime = Math.max(0, Math.min(t, audio.duration - 0.2));
           }
+        } else if (action === 'notify-error') {
+          if (!handle._warned) {
+            handle._warned = true;
+            toast('通知权限未开启 · 发现页「状态栏播放控制」可一键设置');
+          }
         }
       } catch (e) {}
+    }
+    function diagnose() {
+      if (native) {
+        try { return cap.Plugins.MediaSession.diagnose().catch(function () { return null; }); }
+        catch (e) { return Promise.resolve(null); }
+      }
+      if ('mediaSession' in navigator) {
+        return Promise.resolve({ web: true, notifications: true, batteryIgnored: true,
+          brandName: '浏览器', supported: true });
+      }
+      return Promise.resolve({ web: true, notifications: false, batteryIgnored: true,
+        brandName: '当前浏览器', supported: false });
+    }
+    function openSettings(kind) {
+      if (!native) return Promise.resolve();
+      var name = kind === 'notify' ? 'openNotificationSettings'
+        : kind === 'battery' ? 'openBatterySettings' : 'openAutostartSettings';
+      try { return cap.Plugins.MediaSession[name]().catch(function () {}); }
+      catch (e) { return Promise.resolve(); }
     }
     function bind() {
       if (native) {
@@ -953,7 +1037,8 @@
         set('seekforward', function () { seekBy(10); });
       }
     }
-    return { bind: bind, push: push, handle: handle, isNative: native };
+    return { bind: bind, push: push, handle: handle, isNative: native,
+      diagnose: diagnose, openSettings: openSettings };
   })();
   window.QYMediaCtl = MediaCtl; // 供自动化探针验证状态推送
 

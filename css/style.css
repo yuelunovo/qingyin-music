@@ -454,6 +454,16 @@ input[type=range]::-moz-range-thumb{width:11px;height:11px;border:0;border-radiu
 .theme-opt.on{border-color:var(--accent);color:var(--accent);background:var(--accent-soft)}
 .theme-swatch{width:38px;height:38px;border-radius:50%;display:grid;place-items:center;border:1px solid var(--line2);box-shadow:0 2px 8px rgba(0,0,0,.2)}
 .theme-swatch i{width:16px;height:16px;border-radius:50%;display:block}
+.media-help .mh-body{padding:2px 0 4px}
+.mh-status{display:flex;align-items:center;gap:6px;flex-wrap:wrap;font-size:12px;color:var(--muted)}
+.mh-dot{width:7px;height:7px;border-radius:50%;display:inline-block;margin-left:8px;flex:0 0 7px}
+.mh-dot:first-child{margin-left:0}
+.mh-dot.ok{background:var(--accent)}
+.mh-dot.bad{background:var(--danger)}
+.mh-brand{color:var(--faint);margin-left:6px}
+.mh-actions{display:flex;gap:8px;flex-wrap:wrap;margin:11px 0 0}
+.mh-actions .btn{font-size:12px;padding:6px 12px}
+.mh-tip{font-size:11px;color:var(--faint);line-height:1.7;margin:9px 0 0;max-width:72ch}
 .keys-table{width:100%;border-collapse:collapse;font-size:12px}
 .keys-table td{padding:8px 10px;border-bottom:1px solid var(--line);color:var(--muted)}
 .keys-table tr:last-child td{border-bottom:0}
