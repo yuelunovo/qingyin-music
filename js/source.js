@@ -283,27 +283,9 @@
       }).catch(function () { return []; });
   }
 
-  /* 咪咕搜索：官方 H5 接口同源代理。搜索结果自带封面/歌词直链与 contentId，
-     播放时凭 contentId + copyrightId 走官方 H5 v2.4 拿原始 CDN 直链。 */
-  function miguSearch(keyword, limit) {
-    var api = '/api/migu?a=search&q=' + encodeURIComponent(keyword) + '&p=1&n=' + (limit || 12);
-    return withTimeout(fetch(api, { cache: 'no-store' }).then(function (r) { return r.json(); }), TIMEOUT)
-      .then(function (d) {
-        var list = (d && d.tracks) || [];
-        var seen = {};
-        return list.filter(function (t) {
-          if (!t || !t.id || !t.n || seen[t.id]) return false;
-          seen[t.id] = 1;
-          return true;
-        }).slice(0, limit || 12).map(function (t) {
-          return {
-            id: String(t.id), n: strip(t.n), a: strip(t.a), al: strip(t.al),
-            d: Number(t.d) || 0, s: 'migu', pic: urlAsHttps(t.pic || ''),
-            lrc: urlAsHttps(t.lrc || ''), cp: String(t.cp || ''), t: []
-          };
-        });
-      }).catch(function () { return []; });
-  }
+  /* 咪咕音源已下线：EdgeOne 海外出口访问咪咕 H5 接口全部返回 440001
+     「应版权方要求，该内容暂无法在当前地区提供服务」，无法播放。
+     按用户规则移除，保留 functions/api/migu.js 以便未来切国内节点时恢复。 */
 
   /* 酷我搜索：r.s 官方接口同源代理。结果只带 rid，播放时再用歌名+歌手重新解析，
      由服务端做同名校验与音频魔数校验，避免伴奏/串歌。 */
@@ -327,7 +309,7 @@
       }).catch(function () { return []; });
   }
 
-  /* 多平台交错合并：主源(网易云) + 咪咕 + 酷我 + B站 轮转插入，
+  /* 多平台交错合并：主源(网易云) + 酷我 + B站 轮转插入，
      第一屏就能看到不同音源。跨平台同名同歌手去重，保留先出现的（主源优先）。 */
   function interleaveSources(main, extras) {
     var lists = [main || []].concat((extras || []).map(function (x) { return x || []; }));
@@ -433,13 +415,13 @@
     /* 回退歌词地址：第三方 Meting（有每日限额，仅作兜底） */
     lyricFallbackUrl: function (track) {
       if (!track || !track.id) return '';
-      if (track.s === 'kuwo' || track.s === 'migu') return '';
+      if (track.s === 'kuwo') return '';
       var server = track.s === 'kugou' ? 'kugou' : (track.s === 'netease' ? 'netease' : 'tencent');
       return METING[0] + '?server=' + server + '&type=lrc&id=' + encodeURIComponent(track.id);
     },
 
     /* 关键词搜索：同源 EdgeOne 函数（网易云官方接口，直连稳定无限额）为第一路，
-       咪咕/酷我/B站并行流式返回。page 从 1 开始，翻页只走网易云主曲库。 */
+       酷我/B站并行流式返回。page 从 1 开始，翻页只走网易云主曲库。 */
     /* onBatch(src, tracks)：流式搜索回调，任一音源解析成功就立即回调，
        前端可边到边显示，不必等最慢的平台（v27.5.0）。最终仍 resolve 合并结果。 */
     search: function (keyword, page, limit, onBatch) {
@@ -470,10 +452,10 @@
       }).then(parseTracks).catch(function () { return legacy(); })
         .then(function (tracks) { emit('netease', tracks); return tracks; });
 
-      // 四路音源并行搜索，每路返回立即 emit（谁先加载出来先显示谁）：
-      // 网易云主源 + 咪咕 + 酷我 + B站完整版。第一页才并入辅助音源，翻页只走网易云主曲库。
+      // 三路音源并行搜索，每路返回立即 emit（谁先加载出来先显示谁）：
+      // 网易云主源 + 酷我 + B站完整版。第一页才并入辅助音源，翻页只走网易云主曲库。
+      // 咪咕因海外出口地区版权限制（440001）已下线。
       var streams = page === 1 ? [
-        miguSearch(kw, 10).then(function (t) { emit('migu', t); return t; }),
         kuwoSearch(kw, 10).then(function (t) { emit('kuwo', t); return t; }),
         biliSearch(kw, 8).then(function (t) { emit('bilibili', t); return t; })
       ] : [];
@@ -484,9 +466,9 @@
       return Promise.all([mainP, extraP]).then(function (both) {
         var main = both[0] || [];
         var extras = both[1] || [];
-        var migu = extras[0] || [], kuwo = extras[1] || [], bili = extras[2] || [];
-        var out = interleaveSources(main, [migu, kuwo, bili]);
-        out.total = (Number(main.total) || main.length) + migu.length + kuwo.length + bili.length;
+        var kuwo = extras[0] || [], bili = extras[1] || [];
+        var out = interleaveSources(main, [kuwo, bili]);
+        out.total = (Number(main.total) || main.length) + kuwo.length + bili.length;
         return out;
       });
     },
@@ -500,8 +482,8 @@
       // B站曲目直接走 B站解析（用 bvid 拿音频直链），绝不落到网易云/Meting，
       // 否则拿 bvid 当歌曲 id 去查网易云必然失败或串歌。
       if (track.s === 'bilibili') return Source.biliMeta(track);
-      // 咪咕/酷我走各自官方解析，失败就是真的没有原平台直链，不静默串到别的平台。
-      if (track.s === 'migu') return Source.miguMeta(track);
+      // 酷我走官方解析，失败就是真的没有原平台直链，不静默串到别的平台。
+      // 咪咕已因地区限制下线，不再路由。
       if (track.s === 'kuwo') return Source.kuwoMeta(track);
       var server = track.s === 'kugou' ? 'kugou' : (track.s === 'netease' ? 'netease' : 'tencent');
       var wb = workerBase();
@@ -579,30 +561,6 @@
       });
     },
 
-    /* 咪咕原音源：官方 H5 v2.4 解析 contentId → 咪咕 CDN 直链。
-       CDN 无 CORS，播放/缓存统一走同源 /api/stream（透传 Range）。 */
-    miguMeta: function (track, br) {
-      var api = '/api/migu?a=url&id=' + encodeURIComponent(track.id || '') +
-        '&cp=' + encodeURIComponent(track.cp || '') +
-        '&br=' + encodeURIComponent(br || 'high');
-      return withTimeout(fetch(api, { cache: 'no-store' }).then(function (r) { return r.json(); }), TIMEOUT + 6000)
-        .then(function (d) {
-          if (!d || !d.url) {
-            var e = new Error('咪咕暂无可用直链'); e.noSource = true; throw e;
-          }
-          return {
-            url: '/api/stream?url=' + encodeURIComponent(d.url),
-            direct: d.url,
-            pic: track.pic || d.pic || '',
-            lrc: track.lrc || '',
-            br: d.br || 128000,
-            from: 'migu'
-          };
-        }).catch(function (e) {
-          if (e && e.noSource) throw e;
-          var err = new Error('咪咕解析暂时不稳'); err.network = true; throw err;
-        });
-    },
 
     /* 酷我原音源：服务端按歌名+歌手重新解析并校验同名、校验音频魔数。
        同样走同源 /api/stream，保证分段缓存可用。 */
