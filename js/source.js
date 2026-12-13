@@ -277,15 +277,58 @@
           return {
             id: String(t.id), n: strip(t.n), a: strip(t.a || 'B站UP主'),
             al: 'B站 · 完整版', d: Number(t.d) || 0, s: 'bilibili',
-            pic: urlAsHttps(t.pic || ''), bvid: String(t.id), t: []
+            pic: biliPic(t.pic || ''), bvid: String(t.id), t: []
           };
         });
       }).catch(function () { return []; });
   }
 
-  /* 多平台交错合并：主源(网易云) + QQ + 酷狗 + B站 轮转插入，
-     第一屏就能看到不同音源。跨平台同名同歌手去重，保留先出现的（主源优先）。
-     B站服务端已按相关度排序并剔除伴奏/改编。 */
+  /* 咪咕搜索：官方 H5 接口同源代理。搜索结果自带封面/歌词直链与 contentId，
+     播放时凭 contentId + copyrightId 走官方 H5 v2.4 拿原始 CDN 直链。 */
+  function miguSearch(keyword, limit) {
+    var api = '/api/migu?a=search&q=' + encodeURIComponent(keyword) + '&p=1&n=' + (limit || 12);
+    return withTimeout(fetch(api, { cache: 'no-store' }).then(function (r) { return r.json(); }), TIMEOUT)
+      .then(function (d) {
+        var list = (d && d.tracks) || [];
+        var seen = {};
+        return list.filter(function (t) {
+          if (!t || !t.id || !t.n || seen[t.id]) return false;
+          seen[t.id] = 1;
+          return true;
+        }).slice(0, limit || 12).map(function (t) {
+          return {
+            id: String(t.id), n: strip(t.n), a: strip(t.a), al: strip(t.al),
+            d: Number(t.d) || 0, s: 'migu', pic: urlAsHttps(t.pic || ''),
+            lrc: urlAsHttps(t.lrc || ''), cp: String(t.cp || ''), t: []
+          };
+        });
+      }).catch(function () { return []; });
+  }
+
+  /* 酷我搜索：r.s 官方接口同源代理。结果只带 rid，播放时再用歌名+歌手重新解析，
+     由服务端做同名校验与音频魔数校验，避免伴奏/串歌。 */
+  function kuwoSearch(keyword, limit) {
+    var api = '/api/kuwo?a=search&q=' + encodeURIComponent(keyword) + '&p=1&n=' + (limit || 12);
+    return withTimeout(fetch(api, { cache: 'no-store' }).then(function (r) { return r.json(); }), TIMEOUT)
+      .then(function (d) {
+        var list = (d && d.tracks) || [];
+        var seen = {};
+        return list.filter(function (t) {
+          if (!t || !t.id || !t.n || seen[t.id]) return false;
+          seen[t.id] = 1;
+          return true;
+        }).slice(0, limit || 12).map(function (t) {
+          return {
+            id: String(t.id), n: strip(t.n), a: strip(t.a), al: strip(t.al),
+            d: Number(t.d) || 0, s: 'kuwo', pic: urlAsHttps(t.pic || ''),
+            lrc: '', t: []
+          };
+        });
+      }).catch(function () { return []; });
+  }
+
+  /* 多平台交错合并：主源(网易云) + 咪咕 + 酷我 + B站 轮转插入，
+     第一屏就能看到不同音源。跨平台同名同歌手去重，保留先出现的（主源优先）。 */
   function interleaveSources(main, extras) {
     var lists = [main || []].concat((extras || []).map(function (x) { return x || []; }));
     var idx = lists.map(function () { return 0; });
@@ -333,7 +376,14 @@
   }
 
   function urlAsHttps(u) {
-    return String(u || '').replace(/^http:\/\//, 'https://');
+    // B站图床常返回 //i1.hdslb.com/... 协议相对 URL；在 http 本地/站点下会被解析成
+    // http:// 并触发 403 混合内容，统一补 https:
+    return String(u || '').replace(/^http:\/\//, 'https://').replace(/^\/\//, 'https://');
+  }
+  /* B站图床有 Referer 防盗链，浏览器直连 403；同源 /api/stream 会带 Referer 代理。 */
+  function biliPic(u) {
+    u = urlAsHttps(u);
+    return u && /hdslb\.com/i.test(u) ? '/api/stream?url=' + encodeURIComponent(u) : u;
   }
 
   /* 单次下载：流式读 Blob，硬超时防挂死，进度按 3% 节流 */
@@ -374,6 +424,8 @@
     lyricUrl: function (track) {
       if (!track || !track.id) return '';
       if (track.lrc) return String(track.lrc).replace(/^http:\/\//, 'https://');
+      // 酷我官方歌词接口已下线；Meting 的 kuwo/tencent 反查又会串歌，宁可不显示。
+      if (track.s === 'kuwo') return '';
       var server = track.s === 'kugou' ? 'kugou' : (track.s === 'netease' ? 'netease' : 'tencent');
       return '/api/lyric?server=' + encodeURIComponent(server) + '&id=' + encodeURIComponent(track.id);
     },
@@ -381,13 +433,13 @@
     /* 回退歌词地址：第三方 Meting（有每日限额，仅作兜底） */
     lyricFallbackUrl: function (track) {
       if (!track || !track.id) return '';
+      if (track.s === 'kuwo' || track.s === 'migu') return '';
       var server = track.s === 'kugou' ? 'kugou' : (track.s === 'netease' ? 'netease' : 'tencent');
       return METING[0] + '?server=' + server + '&type=lrc&id=' + encodeURIComponent(track.id);
     },
 
-    /* 关键词搜索：同源 EdgeOne 函数（网易云官方接口，直连稳定无限额）优先，
-       失败再退 Worker 网关 → QQ/酷狗 JSONP。page 从 1 开始。
-       全链路统一到网易云后，搜索结果的 id/server 与同源直链/歌词/封面接口一一对应。 */
+    /* 关键词搜索：同源 EdgeOne 函数（网易云官方接口，直连稳定无限额）为第一路，
+       咪咕/酷我/B站并行流式返回。page 从 1 开始，翻页只走网易云主曲库。 */
     /* onBatch(src, tracks)：流式搜索回调，任一音源解析成功就立即回调，
        前端可边到边显示，不必等最慢的平台（v27.5.0）。最终仍 resolve 合并结果。 */
     search: function (keyword, page, limit, onBatch) {
@@ -418,10 +470,11 @@
       }).then(parseTracks).catch(function () { return legacy(); })
         .then(function (tracks) { emit('netease', tracks); return tracks; });
 
-      // 两路音源并行搜索，每路返回立即 emit（谁先加载出来先显示谁）：网易云主源 + B站完整版。
-      // QQ音乐/酷狗因免费直链全网失效已从搜索源中移除（v27.5.1）。
-      // 第一页才并入 B站，翻页只走网易云主曲库。
+      // 四路音源并行搜索，每路返回立即 emit（谁先加载出来先显示谁）：
+      // 网易云主源 + 咪咕 + 酷我 + B站完整版。第一页才并入辅助音源，翻页只走网易云主曲库。
       var streams = page === 1 ? [
+        miguSearch(kw, 10).then(function (t) { emit('migu', t); return t; }),
+        kuwoSearch(kw, 10).then(function (t) { emit('kuwo', t); return t; }),
         biliSearch(kw, 8).then(function (t) { emit('bilibili', t); return t; })
       ] : [];
       // 各路内部吞掉自身错误，Promise.all 只等"已完成"的流，不让单路失败拖垮整体。
@@ -430,9 +483,10 @@
         : Promise.resolve([]);
       return Promise.all([mainP, extraP]).then(function (both) {
         var main = both[0] || [];
-        var bili = (both[1] || [])[0] || [];
-        var out = interleaveSources(main, [bili]);
-        out.total = (Number(main.total) || main.length) + bili.length;
+        var extras = both[1] || [];
+        var migu = extras[0] || [], kuwo = extras[1] || [], bili = extras[2] || [];
+        var out = interleaveSources(main, [migu, kuwo, bili]);
+        out.total = (Number(main.total) || main.length) + migu.length + kuwo.length + bili.length;
         return out;
       });
     },
@@ -446,6 +500,9 @@
       // B站曲目直接走 B站解析（用 bvid 拿音频直链），绝不落到网易云/Meting，
       // 否则拿 bvid 当歌曲 id 去查网易云必然失败或串歌。
       if (track.s === 'bilibili') return Source.biliMeta(track);
+      // 咪咕/酷我走各自官方解析，失败就是真的没有原平台直链，不静默串到别的平台。
+      if (track.s === 'migu') return Source.miguMeta(track);
+      if (track.s === 'kuwo') return Source.kuwoMeta(track);
       var server = track.s === 'kugou' ? 'kugou' : (track.s === 'netease' ? 'netease' : 'tencent');
       var wb = workerBase();
       var pic = track.pic ? String(track.pic).replace(/^http:\/\//, 'https://') : '';
@@ -522,6 +579,59 @@
       });
     },
 
+    /* 咪咕原音源：官方 H5 v2.4 解析 contentId → 咪咕 CDN 直链。
+       CDN 无 CORS，播放/缓存统一走同源 /api/stream（透传 Range）。 */
+    miguMeta: function (track, br) {
+      var api = '/api/migu?a=url&id=' + encodeURIComponent(track.id || '') +
+        '&cp=' + encodeURIComponent(track.cp || '') +
+        '&br=' + encodeURIComponent(br || 'high');
+      return withTimeout(fetch(api, { cache: 'no-store' }).then(function (r) { return r.json(); }), TIMEOUT + 6000)
+        .then(function (d) {
+          if (!d || !d.url) {
+            var e = new Error('咪咕暂无可用直链'); e.noSource = true; throw e;
+          }
+          return {
+            url: '/api/stream?url=' + encodeURIComponent(d.url),
+            direct: d.url,
+            pic: track.pic || d.pic || '',
+            lrc: track.lrc || '',
+            br: d.br || 128000,
+            from: 'migu'
+          };
+        }).catch(function (e) {
+          if (e && e.noSource) throw e;
+          var err = new Error('咪咕解析暂时不稳'); err.network = true; throw err;
+        });
+    },
+
+    /* 酷我原音源：服务端按歌名+歌手重新解析并校验同名、校验音频魔数。
+       同样走同源 /api/stream，保证分段缓存可用。 */
+    kuwoMeta: function (track, br) {
+      var api = '/api/kuwo?a=url&id=' + encodeURIComponent(track.id || '') +
+        '&n=' + encodeURIComponent(track.n || '') +
+        '&ar=' + encodeURIComponent(track.a || '') +
+        '&al=' + encodeURIComponent(track.al || '') +
+        '&br=' + encodeURIComponent(br || 'high');
+      return withTimeout(fetch(api, { cache: 'no-store' }).then(function (r) { return r.json(); }), TIMEOUT + 6000)
+        .then(function (d) {
+          if (!d || !d.url) {
+            var e = new Error('酷我暂无同名可用直链'); e.noSource = true; throw e;
+          }
+          return {
+            url: '/api/stream?url=' + encodeURIComponent(d.url),
+            direct: d.url,
+            pic: d.pic || track.pic || '',
+            lrc: '',
+            br: d.br || 128000,
+            from: 'kuwo',
+            title: d.title || track.n || ''
+          };
+        }).catch(function (e) {
+          if (e && e.noSource) throw e;
+          var err = new Error('酷我解析暂时不稳'); err.network = true; throw err;
+        });
+    },
+
     /* B站完整版音源：用歌名+歌手搜B站视频，按相关度（歌名/歌手/时长匹配，
        排除翻唱现场歌单）选最贴近原曲的版本。用于绕开网易云 30/45 秒试听限制。
        仅在常规音源失败或用户主动选择时调用，不参与常规加载路径。
@@ -561,7 +671,7 @@
         ).then(function (u) {
           if (!u || !u.url) throw new Error('B站音频解析失败');
           return {
-            url: u.url, pic: track.pic || '', lrc: '', dur: u.dur || track.d || 0, br: 0,
+            url: u.url, pic: biliPic(track.pic || ''), lrc: '', dur: u.dur || track.d || 0, br: 0,
             from: 'bilibili', bvid: String(track.bvid), cid: u.cid || '', title: track.n || ''
           };
         });
@@ -588,7 +698,7 @@
         ).then(function (u) {
           if (!u || !u.url) throw new Error('B站音频解析失败');
           return {
-            url: u.url, pic: pick.pic || '', lrc: '', dur: u.dur || 0, br: 0,
+            url: u.url, pic: biliPic(pick.pic || ''), lrc: '', dur: u.dur || 0, br: 0,
             from: 'bilibili', bvid: pick.id, cid: u.cid || '', title: pick.n
           };
         });

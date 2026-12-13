@@ -81,7 +81,7 @@
     if (Date.now() - ts > DEAD_TTL) { delete S.deadSources[key]; save('qy.deadsources', S.deadSources); return false; }
     return true;
   }
-  /* 已下线音源：QQ音乐/酷狗免费直链全网失效，v27.5.1 起从搜索源中彻底移除。
+  /* 已下线音源：QQ音乐/酷狗免费直链全网失效，v27.5.1 起从搜索源中彻底移除；v27.6.0 新增咪咕/酷我。
      只用显式 s 字段判断，避免误伤无 s 标记的内置曲库/老数据（trackKey 默认 tencent）。 */
   function isRemovedSrc(t) { return !!t && (t.s === 'tencent' || t.s === 'kugou'); }
   function filterDead(list) {
@@ -141,7 +141,7 @@
      不必每次都走 /api/pic 两跳（详情接口 + 取图），弱网下快一个数量级。 */
   function thumbUrl(u) {
     if (!u) return '';
-    u = String(u).replace(/^http:\/\//, 'https://');
+    u = String(u).replace(/^http:\/\//, 'https://').replace(/^\/\//, 'https://');
     try {
       var x = new URL(u);
       // Meting 链接服务端写死 param=90y90（头像级，糊），前端 302 后无法改；
@@ -454,7 +454,7 @@
       '</div></div>';
   }
 
-  var SRC_LABEL = { netease: '网易云', tencent: 'QQ音乐', kugou: '酷狗', bilibili: 'B站' };
+  var SRC_LABEL = { netease: '网易云', migu: '咪咕', kuwo: '酷我', tencent: 'QQ音乐', kugou: '酷狗', bilibili: 'B站' };
   function sourceBadge(t) {
     var s = t.s || 'tencent';
     return '<span class="t-src s-' + esc(s) + '">' + esc(SRC_LABEL[s] || '在线') + '</span>';
@@ -581,8 +581,8 @@
         '<p style="color:var(--muted);font-size:12px;margin:0">输入歌名或歌手，全网实时搜索。热门与小众一视同仁；搜过的词会留下缓存，断网也能找。</p></div>';
       return;
     }
-    // 音源筛选：按当前选择过滤列表，统计各音源数量（QQ/酷狗已下线，v27.5.1）
-    var counts = { all: S.results.length, netease: 0, bilibili: 0 };
+    // 音源筛选：按当前选择过滤列表，统计各音源数量（QQ/酷狗已下线，v27.6.0 新增咪咕/酷我）
+    var counts = { all: S.results.length, netease: 0, migu: 0, kuwo: 0, bilibili: 0 };
     if (S.srcFilter !== 'all' && counts[S.srcFilter] === undefined) S.srcFilter = 'all';
     S.results.forEach(function (t) { var s = t.s; if (counts[s] !== undefined) counts[s]++; });
     var shown = S.srcFilter === 'all' ? S.results : S.results.filter(function (t) {
@@ -592,7 +592,7 @@
     var loading = S.searching && !S.results.length
       ? '<div style="margin-top:14px">' + '<div class="skel"></div>'.repeat(6) + '</div>' : '';
     var source = S.fromCache ? '此前缓存 · 离线可听' : (S.searching ? '正在搜索全网…' : '全网实时结果');
-    var srcOpts = [['all', '全部'], ['netease', '网易云'], ['bilibili', 'B站']];
+    var srcOpts = [['all', '全部'], ['netease', '网易云'], ['migu', '咪咕'], ['kuwo', '酷我'], ['bilibili', 'B站']];
     var filterBar = S.results.length ? '<div class="src-filter" role="group" aria-label="按音源筛选">' +
       srcOpts.map(function (o) {
         var n = counts[o[0]];
@@ -833,7 +833,7 @@
       // 更新封面为 B站视频封面（若有），同时写进映射让缓存按钮/媒体通知/离线封面一致
       if (m.pic) {
         var ck = (track.s || 'tencent') + ':' + track.id;
-        S.coverUrls[ck] = m.pic;
+        S.coverUrls[ck] = thumbUrl(m.pic);
         each(['#pCoverImg', '#imCoverImg'], function (img) { if (img) img.src = m.pic; });
         cacheCover(track);
       }
@@ -906,6 +906,7 @@
   }
 
   function setCoverImage(u) {
+    u = thumbUrl(u);   // B站图床偶发返回 http://，混合内容会被浏览器拦成 403
     var small = $('#pCoverImg'), ph = $('#pCover .cover-ph');
     var big = $('#imCoverImg'), bph = $('#imCoverPh');
     var ck = S.current ? ((S.current.s || 'tencent') + ':' + S.current.id) : '';

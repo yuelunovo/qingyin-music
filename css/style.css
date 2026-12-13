@@ -228,6 +228,8 @@ svg{width:20px;height:20px;fill:none;stroke:currentColor;stroke-width:1.8;stroke
 .t-src.s-netease{background:rgba(224,73,67,.14);color:#e8605c}
 .t-src.s-tencent{background:rgba(65,168,255,.14);color:#5aa9ff}
 .t-src.s-kugou{background:rgba(255,170,60,.14);color:#e0a458}
+.t-src.s-migu{background:rgba(255,183,0,.14);color:#f0b429}
+.t-src.s-kuwo{background:rgba(255,96,72,.14);color:#ff7357}
 .src-filter{display:flex;flex-wrap:wrap;gap:6px;margin:2px 0 14px}
 .src-chip{border:1px solid var(--line);background:var(--card);color:var(--muted);font-size:11px;
   padding:5px 11px;border-radius:999px;cursor:pointer;display:inline-flex;align-items:center;gap:6px;
