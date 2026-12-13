@@ -1,6 +1,6 @@
 /* 轻音 Service Worker — 静态资源缓存，弱网与离线秒开 */
-var CACHE = 'qingyin-shell-27.2.0';
-var IMG_CACHE = 'qingyin-covers-27.2.0';
+var CACHE = 'qingyin-shell-27.2.1';
+var IMG_CACHE = 'qingyin-covers-27.2.1';
 var SHELL = [
   './', './index.html', './manifest.webmanifest', './icon.svg',
   './css/style.css', './js/source.js', './js/db.js', './js/app.js',
