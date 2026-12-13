@@ -30,6 +30,7 @@
     if (/^http\s*5\d\d/i.test(m)) return '服务暂时不可用，请稍后重试';
     if (/^http\s*4\d\d/i.test(m)) return '资源暂时不可用';
     if (/^\[object/i.test(m)) return '网络暂时不稳';
+    if (/该音源暂无可用直链|unknown song|无可用直链/i.test(m)) return '该平台暂无免费直链，点音源筛选换个平台试试';
     return m;
   }
   window.QYFriendlyErr = friendlyErr; // 供弱网探针验证文案映射
