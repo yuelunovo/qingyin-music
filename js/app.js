@@ -923,6 +923,7 @@
       cap.isNativePlatform() && cap.Plugins && cap.Plugins.MediaSession);
     var lastMeta = '';
     var lastPush = 0;
+    var lastPlaying = null;
 
     function absUrl(u) {
       if (!u) return '';
@@ -950,8 +951,12 @@
         return;
       }
       var now = Date.now();
-      if (!force && now - lastPush < 3000) return;
+      var playingNow = !!S.playing;
+      // 播放/暂停状态变化必须立即推送：此前 progress 的 3 秒节流会把 pause 吞掉，
+      // 状态栏于是长期显示"正在播放"，按钮图标也和实际状态相反。
+      if (!force && now - lastPush < 3000 && playingNow === lastPlaying) return;
       lastPush = now;
+      lastPlaying = playingNow;
       var info = {
         title: S.current.n || '轻音',
         artist: S.current.a || '未知歌手',
