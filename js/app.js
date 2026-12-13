@@ -75,8 +75,28 @@
     // 无论是否 force，都带上当前音质请求
     return Source.meta(track, S.quality).then(function (m) {
       S.metaCache[ck] = m;
+      // 无音质维度的副本供 coverUrl / updateCover 取 pic（音质只影响音源，不影响封面）
+      S.metaCache[key] = m;
       return m;
     });
+  }
+
+  /* 封面直链加缩略参数：网易云完整封面约 350KB，?param=300y300 约 11KB。
+     官方 CDN 带 Access-Control-Allow-Origin:* 且长缓存，浏览器可直连，
+     不必每次都走 /api/pic 两跳（详情接口 + 取图），弱网下快一个数量级。 */
+  function thumbUrl(u) {
+    if (!u) return '';
+    u = String(u).replace(/^http:\/\//, 'https://');
+    try {
+      var x = new URL(u);
+      // Meting 链接服务端写死 param=90y90（头像级，糊），前端 302 后无法改；
+      // 只在官方 126 直链上加 300y300。Meting 结果本身约 4KB，可接受。
+      if (/music\.126\.net$/i.test(x.hostname)) {
+        x.searchParams.set('param', '300y300');
+        return x.toString();
+      }
+    } catch (e) {}
+    return u;
   }
 
   /* 同源封面地址：直连官方接口，绕开 Meting 的每日限额。
@@ -102,10 +122,17 @@
     if (!track) return '';
     var key = (track.s || 'tencent') + ':' + track.id;
     if (S.coverUrls[key]) return S.coverUrls[key];
-    var url = coverApi(track);
-    // 第三方 Meting 封面有每日限额，不再作为首选；只保留非 Meting 的旧链接作兜底
-    if (!url && S.metaCache[key] && S.metaCache[key].pic && !/injahow|meting/i.test(S.metaCache[key].pic)) url = S.metaCache[key].pic;
-    if (!url && track.pic && !/injahow|meting/i.test(track.pic)) url = track.pic;
+    // 封面优先级（都不走 /api/pic：网易云 song/detail 对 EdgeOne 出口返回 405 操作频繁，
+    // 代理必失败且慢）：
+    //   1) 官方 126 CDN 直链（搜索/榜单/metadata 返回，带 CORS，可加缩略参数）
+    //   2) 曲库快照里的 Meting 链接：它会 302 到官方 126 直链，一次请求约 4KB，够快
+    //   3) 兜底才用同源代理（腾讯专辑 mid 等无直链场景）
+    var url = '';
+    if (track.pic && /music\.126\.net/i.test(String(track.pic))) url = thumbUrl(track.pic);
+    else if (track.pic && /injahow|meting/i.test(String(track.pic))) url = String(track.pic).replace(/^http:\/\//, 'https://');
+    else url = coverApi(track);
+    if (!url && S.metaCache[key] && S.metaCache[key].pic) url = thumbUrl(S.metaCache[key].pic);
+    if (!url && track.pic) url = thumbUrl(track.pic);
     if (url) {
       // 封面从未写入 covers store，原先每行渲染都白开一个 IndexedDB 事务，长列表切页会卡
       S.coverUrls[key] = url;
@@ -178,6 +205,7 @@
     });
   }
   window.QYChart = { load: loadWeeklyChart, weekKey: weekKey };
+  window.QYCacheTest = { cacheKey: cacheKey, isCached: isCached, thumbUrl: thumbUrl, getCoverUrl: coverUrl };
 
   function renderDiscover() {
     var v = $('#view');
@@ -522,14 +550,17 @@
     updatePlayerMeta();
     addRecent(track);
 
-    // 优先播放本地缓存
-    CacheDB.get('tracks', key).then(function (row) {
+    // 优先播放本地缓存：B站完整版 > 原曲版。
+    // 用户为绕开试听而缓存了完整版，之后不该再退回 30/45s 试听缓存。
+    CacheDB.get('tracks', cacheKey(track, true)).then(function (biliRow) {
+      return (biliRow && biliRow.blob) ? biliRow : CacheDB.get('tracks', key);
+    }).then(function (row) {
       if (S.current !== track) return;
       if (row && row.blob) {
         if (S.objectUrl) URL.revokeObjectURL(S.objectUrl);
         S.objectUrl = URL.createObjectURL(row.blob);
         audio.src = S.objectUrl;
-        setStatus('离线播放');
+        setStatus((row.from === 'bilibili' ? 'B站完整版 · 离线' : '离线播放'));
         audio.play().catch(function () {});
         return;
       }
@@ -578,9 +609,12 @@
       audio.src = m.url;
       audio.play().catch(function () { toast('B站音源播放失败，点击重试'); });
       setStatus('B站完整版 · ' + (m.title || '').slice(0, 18));
-      // 更新封面为 B站视频封面（若有）
+      // 更新封面为 B站视频封面（若有），同时写进映射让缓存按钮/媒体通知/离线封面一致
       if (m.pic) {
+        var ck = (track.s || 'tencent') + ':' + track.id;
+        S.coverUrls[ck] = m.pic;
         each(['#pCoverImg', '#imCoverImg'], function (img) { if (img) img.src = m.pic; });
+        cacheCover(track);
       }
       // 有 CC 字幕就用B站同源歌词；没有则沿用原曲歌词并明确标注来源
       if (m.bvid) {
@@ -1120,8 +1154,19 @@
     S.recent = [t].concat(S.recent.filter(function (x) { return !sameTrack(x, t); })).slice(0, 100);
     save('qy.recent', S.recent);
   }
+  /* 缓存标识：B站完整版与网易云试听版必须分开存，否则
+     ① 试听版已缓存会误判"已缓存"，没法再存完整版；
+     ② 缓存流程走 meta() 拿到 30/45s 试听直链，存的还是试听版。
+     biliKey 一旦命中，播放时也优先用它，避免下次又回到试听。 */
+  function cacheKey(t, bili) {
+    var base = (t.s || 'tencent') + ':' + t.id;
+    return bili ? base + ':bili' : base;
+  }
+  function activeCacheKey(t) {
+    return cacheKey(t, !!(S.biliPlaying && S.current === t && S.biliPlaying.bvid));
+  }
   function isCached(t) {
-    var key = (t.s || 'tencent') + ':' + t.id;
+    var key = activeCacheKey(t);
     return S.cacheRows.some(function (r) { return r.id === key; });
   }
   function refreshCache() {
@@ -1155,10 +1200,14 @@
   }
 
   function cacheTrack(t, silent) {
-    var key = (t.s || 'tencent') + ':' + t.id;
-    if (isCached(t)) { if (!silent) toast('这首已经缓存过了'); return Promise.resolve(); }
+    var bili = !!(S.biliPlaying && S.current === t && S.biliPlaying.bvid);
+    var key = cacheKey(t, bili);
+    if (S.cacheRows.some(function (r) { return r.id === key; })) {
+      if (!silent) toast(bili ? '这首完整版已经缓存过了' : '这首已经缓存过了');
+      return Promise.resolve();
+    }
     if (!S.online) { toast('离线状态无法缓存新歌曲'); return Promise.resolve(); }
-    if (!silent) toast('开始缓存：' + t.n);
+    if (!silent) toast('开始缓存：' + t.n + (bili ? '（B站完整版）' : ''));
     S.cachingKey = key;
     var btn = $('#btnCache');
     if (btn) btn.classList.add('on');
@@ -1174,7 +1223,11 @@
     // 分段 key 带音质维度：换音质后不复用旧码率的段
     var segKey = key + '#' + S.quality;
     var lastPct = -1;
-    return meta(t).then(function (m) {
+    // B站完整版缓存必须走 B站音源（重新解析拿新鲜直链），绝不能走 meta() 的试听直链
+    var sourceP = bili
+      ? Source.biliMeta(t).then(function (m) { return { url: m.url, pic: m.pic, from: 'bilibili', bvid: m.bvid }; })
+      : meta(t);
+    return sourceP.then(function (m) {
       // 已有段先续传；逐段 Range 下载并立即落库，中断重进不会从头来
       return CacheDB.getChunks(segKey).then(function (rows) {
         var have = rows.map(function (r) { return r.i; });
@@ -1204,8 +1257,9 @@
       var blob = new Blob(rows.map(function (r) { return r.buf; }), { type: 'audio/mpeg' });
       if (blob.size < 10000) throw new Error('音频内容异常');
       return CacheDB.put('tracks', {
-        id: key, meta: { id: t.id, n: t.n, a: t.a, al: t.al, d: t.d, s: t.s || 'tencent' },
-        blob: blob, at: Date.now(), q: S.quality
+        id: key,
+        meta: { id: t.id, n: t.n, a: t.a, al: t.al, d: t.d, s: t.s || 'tencent', from: bili ? 'bilibili' : 'netease' },
+        blob: blob, at: Date.now(), q: S.quality, from: bili ? 'bilibili' : 'netease'
       }).then(function () { return blob; });
     }).then(function () {
       return Promise.all([lyricP, coverP, CacheDB.delChunks(segKey)]).catch(function () {});
@@ -1236,18 +1290,36 @@
      复用已加载的 Response 写入 IndexedDB；SW 缓存未命中时才 fetch 一次。
      这样图片缓存有三层：内存 blob URL → IndexedDB → SW HTTP 缓存。 */
   function cacheCover(t) {
-    var u = coverUrl(t);
     var key = (t.s || 'tencent') + ':' + t.id;
-    if (!u || /^blob:/.test(u) || /^blob:/.test(S.coverUrls[key] || '')) return Promise.resolve();
+    if (/^blob:/.test(S.coverUrls[key] || '')) return Promise.resolve();
     function persist(b) {
       if (!b || b.size < 100) return;
       return CacheDB.put('covers', { id: key, blob: b, at: Date.now() }).then(function () {
+        if (S.coverUrls[key] && /^blob:/.test(S.coverUrls[key])) URL.revokeObjectURL(S.coverUrls[key]);
         S.coverUrls[key] = URL.createObjectURL(b);
+        // 已渲染的图片同步切到 blob，弱网下不再等第二跳网络
+        each(['#pCoverImg', '#imCoverImg'], function (img) {
+          if (S.current === t) img.src = S.coverUrls[key];
+        });
       });
     }
-    // force-cache：优先命中 SW/HTTP 缓存，弱网下不重复穿透到源站
-    return Source.fetchRetry(u, { cache: 'force-cache' }, 2)
-      .then(function (r) { return r.blob(); }).then(persist).catch(function () {});
+    function grab(u) {
+      if (!u || /^blob:/.test(u)) return Promise.resolve();
+      // force-cache：优先命中 SW/HTTP 缓存，弱网下不重复穿透到源站
+      return Source.fetchRetry(u, { cache: 'force-cache' }, 2)
+        .then(function (r) { return r.blob(); }).then(persist).catch(function () {});
+    }
+    var u = coverUrl(t);
+    if (u) return grab(u);
+    // 封面地址还没就绪（搜索结果无 pic、详情未返回）：先等一次元数据，
+    // 避免"点缓存时封面还没加载 → 直接 return → 以后再也不缓存"。
+    return meta(t).then(function (m) {
+      var pic = (m && m.pic) || '';
+      if (pic && !/injahow|meting/i.test(pic)) {
+        S.coverUrls[key] = thumbUrl(pic);
+        return grab(S.coverUrls[key]);
+      }
+    }).catch(function () {});
   }
 
   /* ---------------- 事件绑定 ---------------- */

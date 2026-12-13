@@ -22,6 +22,10 @@ export async function onRequestGet(context) {
       imageUrl = 'https://y.qq.com/music/photo_new/T002R300x300M000' + id + '.jpg';
     }
     if (!imageUrl) return new Response('', { status: 404, headers: headers });
+    // 网易云完整封面约 350KB，缩略仅 11KB；代理端也做一次压缩，给没有直链的旧客户端兜底
+    if (/music\.126\.net/i.test(imageUrl)) {
+      imageUrl += (imageUrl.indexOf('?') < 0 ? '?' : '&') + 'param=300y300';
+    }
 
     var img = await fetch(imageUrl, { headers: { 'User-Agent': UA, 'Referer': server === 'netease' ? 'https://music.163.com/' : 'https://y.qq.com/' } });
     if (!img.ok) return new Response('', { status: 404, headers: headers });
