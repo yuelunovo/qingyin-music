@@ -1252,18 +1252,51 @@
     }, S.weakNet ? 1200 * S.srcFailCount : 700);  // 弱网指数退避，给网络恢复时间
   });
 
-  /* 真正开始播放后恢复状态文字（清除"加载中…"）；并立即启动"边听边缓存"。
-     v27.9.4：原先播放 5s 后才缓存，弱网下等于让缓存错过播放已缓冲的数据。
-     现在一开始播放就并行缓存同一 URL（下载层去掉了 no-store，可命中浏览器
-     已缓冲的内容），听完一遍时缓存通常也已完成；缓存失败只是保留分段供续传。 */
+  /* 播放优先的"边听边缓存"（v27.12.0）。
+     v27.10.0 起自动缓存一播放就用 /api/stream 单连接拉完整首歌；弱网实测
+     26 秒只播了 11 秒（关闭自动缓存时 17 秒）——常驻下载把 audio 的 Range
+     请求饿死了。现在：缓冲余量 ≥15s 才启动缓存；播放 waiting 立即中止缓存，
+     但保留 IndexedDB 已落库分段；恢复播放后从断点续传。既保留边听边存，
+     又不让缓存牺牲播放流畅度。 */
+  function bufferedAhead() {
+    try {
+      if (!audio.buffered || !audio.buffered.length) return 0;
+      return Math.max(0, audio.buffered.end(audio.buffered.length - 1) - (audio.currentTime || 0));
+    } catch (e) { return 0; }
+  }
+  function pauseAutoCache() {
+    clearTimeout(audio._cacheTimer);
+    var tasks = S.cacheTasks || {};
+    Object.keys(tasks).forEach(function (k) {
+      var task = tasks[k];
+      if (!task || !task.auto || task.done || task.userCancelled) return;
+      if (task.ctrl) { try { task.ctrl.cancel(); } catch (e) {} }
+    });
+  }
+  function scheduleAutoCache() {
+    if (!S.autoCache || !S.current || !S.online || audio.paused) return;
+    var t = S.current;
+    clearTimeout(audio._cacheTimer);
+    var tries = 0;
+    function tryStart() {
+      if (S.current !== t || !S.autoCache || !S.online || audio.paused || isCached(t)) return;
+      if (bufferedAhead() < 15) {
+        // 始终缓冲不足就放弃本轮自动缓存：弱网下先保证"能听"
+        if (++tries > 13) return;
+        audio._cacheTimer = setTimeout(tryStart, 1500);
+        return;
+      }
+      cacheTrack(t, true, true);
+    }
+    audio._cacheTimer = setTimeout(tryStart, 600);
+  }
+  audio.addEventListener('waiting', function () {
+    pauseAutoCache();
+    if (S.current && !Object.keys(S.cachingKeys).length) setStatus('缓冲中…');
+  });
   audio.addEventListener('playing', function () {
     if (S.current) { updatePlayerMeta(); recordPlay(); }
-    if (!S.autoCache || !S.current || !S.online) return;
-    clearTimeout(audio._cacheTimer);
-    var t = S.current;
-    audio._cacheTimer = setTimeout(function () {
-      if (S.current === t && !isCached(t)) cacheTrack(t, true);
-    }, 300);
+    scheduleAutoCache();
   });
 
   /* ---------------- 歌词 ---------------- */
@@ -1576,6 +1609,7 @@
     var task = (S.cacheTasks || {})[key];
     // 1) 正在缓存：点一下取消。真中止 fetch，避免继续下载/写段；已下载部分清空。
     if (S.cachingKeys[key] && task && !task.done) {
+      task.userCancelled = true;
       if (task.ctrl) { try { task.ctrl.cancel(); } catch (e) {} }
       delete S.cachingKeys[key];
       delete S.cacheTasks[key];
@@ -1602,7 +1636,7 @@
     return cacheTrack(t, silent);
   }
 
-  function cacheTrack(t, silent) {
+  function cacheTrack(t, silent, auto) {
     var bili = isBiliSource(t);
     var key = cacheKey(t, bili);
     var segKey = segKeyFor(t, bili);
@@ -1622,7 +1656,7 @@
     var controller = (typeof AbortController !== 'undefined') ? new AbortController() : null;
     // 任务句柄完全独立于 S.current：切歌不影响它，它也不碰别的歌的 UI
     var task = S.cacheTasks[key] = { key: key, t: t, segKey: segKey, bili: bili, silent: silent,
-      putFail: 0, done: false, startedAt: Date.now(),
+      auto: !!auto, putFail: 0, done: false, startedAt: Date.now(),
       ctrl: controller ? { cancel: function () { try { controller.abort(); } catch (e) {} } } : null };
     // 缓存的是当前播放歌时，播放器按钮点亮；否则只动列表行按钮，不碰播放器
     if (sameTrack(t, S.current)) {
@@ -1644,6 +1678,8 @@
       : meta(t);
 
     return sourceP.then(function (m) {
+      // 播放卡顿可能已在直链解析阶段暂停本任务：不再发起下载，直接静默收尾
+      if (controller && controller.signal.aborted) return { failed: 'CANCELLED' };
       // 先把已有段及 total 读出来：续传起点 + 进度真相源。探测失败也不清零。
       // 同时取段号（续传起点）与进度快照（真相源）
       return Promise.all([
@@ -1668,6 +1704,7 @@
           S.cachingPcts[key] = pct;
           showCacheProgress(t, pct);
         }, { weakNet: S.weakNet, total: info.total, signal: controller ? controller.signal : null }).then(function (res) {
+          if (res && res.failed === 'CANCELLED') return { failed: 'CANCELLED' };
           if (res && res.failed === 'INCOMPLETE') return { partial: true };
           // 下载声称完成：从 DB 读回真实段落，校验连续性与完整性后才合成 blob
           return CacheDB.getChunksInfo(segKey).then(function (after) {
@@ -1682,8 +1719,17 @@
       });
     }).then(function (res) {
       task.done = true;
-      // 用户主动取消：状态/UI/分段已由 toggleCache 清理，这里静默收尾，不弹中断。
-      if ((controller && controller.signal.aborted) || (res && res.failed === 'CANCELLED')) return;
+      // 中止收尾：用户取消由 toggleCache 清状态/分段；播放卡顿的暂停只清状态、保留断点，
+      // 等缓冲充足后 playing 事件会重新调度，从 IndexedDB 已落库段续传。
+      if ((controller && controller.signal.aborted) || (res && res.failed === 'CANCELLED')) {
+        if (task.auto && !task.userCancelled) {
+          delete S.cachingKeys[key];
+          delete S.cacheTasks[key];
+          delete S.cachingPcts[key];
+          setCacheProgress(null, t);
+        }
+        return;
+      }
       if (res && res.partial) {
         delete S.cachingKeys[key];
         setCacheProgress(null, t);
@@ -1727,8 +1773,16 @@
       setCacheProgress(null, t);
       delete S.cachingPcts[key];
       updatePlayerMeta();
-      // 用户主动取消：toggleCache 已清理并提示，这里不再重复弹中断
-      if (controller && controller.signal.aborted) return;
+      // 中止：用户取消已由 toggleCache 清理；播放卡顿暂停则清状态保留分段供续传
+      if (controller && controller.signal.aborted) {
+        if (task.auto && !task.userCancelled) {
+          delete S.cachingKeys[key];
+          delete S.cacheTasks[key];
+          delete S.cachingPcts[key];
+          setCacheProgress(null, t);
+        }
+        return;
+      }
       if (!silent) toast('缓存中断：' + friendlyErr(e) + '，已下载部分可续传');
     });
   }
