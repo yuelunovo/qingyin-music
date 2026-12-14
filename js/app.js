@@ -65,6 +65,7 @@
     playStats: load('qy.playstats', { total: 0, days: {} })
   };
   var QUALITY_LABEL = { standard: '标准', high: '高品质', lossless: '无损' };
+  var SEG_SIZE = 512 * 1024;  // 与 source.js NET.partSize 一致，用于段连续性校验
   var audio = $('#audio');
 
   /* ---------------- 音源过滤 ----------------
@@ -214,6 +215,20 @@
     else renderDiscover();
     v.scrollTop = keepTop;
     v.style.scrollBehavior = prevBehavior;
+    // DOM 刚重建：把所有进行中的缓存任务进度重新画到新按钮上（真相源 = IndexedDB 段/内存快照）
+    restoreCacheProgress();
+  }
+
+  /* 渲染后恢复进行中缓存任务的进度环：切歌/翻页/renderView 重建 DOM 后进度不丢。
+     进度值以内存快照为准（它由已落库字节驱动，单调递增）。 */
+  function restoreCacheProgress() {
+    if (!S.cachingPcts) return;
+    var tasks = S.cacheTasks || {};
+    Object.keys(S.cachingPcts).forEach(function (key) {
+      var task = tasks[key];
+      if (!task || task.done) return;
+      setCacheProgress(S.cachingPcts[key], task.t);
+    });
   }
 
   /* 本周热榜：ISO 周标识作缓存键，一周只抓一次；抓不到就回落本地曲库快照 */
@@ -1463,6 +1478,10 @@
   function isBiliSource(t) {
     return !!(t && (t.s === 'bilibili' || (S.biliPlaying && S.current === t && S.biliPlaying.bvid)));
   }
+  /* 缓存/下载的音频 URL 统一走同源代理（逻辑在 source.js，可单测） */
+  function proxyAudioUrl(u) { return Source.proxyAudioUrl(u); }
+  /* 每首歌的段 key（带音质维度），缓存下载与进度恢复共用，避免两处拼出不同 key */
+  function segKeyFor(t, bili) { return cacheKey(t, bili) + '#' + S.quality; }
   function activeCacheKey(t) {
     return cacheKey(t, !!(S.biliPlaying && S.current === t && S.biliPlaying.bvid));
   }
@@ -1534,9 +1553,27 @@
     });
   }
 
+  /* 缓存进度显示：优先用 IndexedDB 里已落库的字节算（唯一真相源）。
+     这样即使切歌触发 renderView 重建了 DOM、或刷新页面，进度都能从磁盘恢复，
+     不会因内存态丢失而"清零"。仅在确实无段时回退到内存百分比。 */
+  function showCacheProgress(t, pctFromDb) {
+    var pct = pctFromDb;
+    if (pct == null) {
+      var key = activeCacheKey(t);
+      var mem = S.cachingPcts && S.cachingPcts[key];
+      pct = mem || 0;
+    }
+    setCacheProgress(pct, t);
+    // 状态栏只在被缓存歌就是当前播放歌时更新，避免覆盖切歌后的歌手信息
+    if (sameTrack(t, S.current) && pct > 0) setStatus('缓存 ' + pct + '%');
+  }
+
   function cacheTrack(t, silent) {
     var bili = isBiliSource(t);
     var key = cacheKey(t, bili);
+    var segKey = segKeyFor(t, bili);
+    // 同一首歌同时只允许一个任务：重复点击直接忽略（并发不同歌互不干扰）
+    if (S.cachingKeys[key]) return Promise.resolve();
     if (S.cacheRows.some(function (r) { return r.id === key; })) {
       if (!silent) toast(bili ? '这首完整版已经缓存过了' : '这首已经缓存过了');
       return Promise.resolve();
@@ -1544,13 +1581,18 @@
     if (!S.online) { toast('离线状态无法缓存新歌曲'); return Promise.resolve(); }
     if (!silent) toast('开始缓存：' + t.n + (bili ? '（B站完整版）' : ''));
     S.cachingKeys[key] = true;
-    setCacheProgress(0, t);
+    S.cachingPcts = S.cachingPcts || {};
+    S.cachingPcts[key] = 0;
+    S.cacheTasks = S.cacheTasks || {};
+    // 任务句柄完全独立于 S.current：切歌不影响它，它也不碰别的歌的 UI
+    var task = S.cacheTasks[key] = { key: key, t: t, segKey: segKey, bili: bili, silent: silent,
+      putFail: 0, done: false, startedAt: Date.now() };
     // 缓存的是当前播放歌时，播放器按钮点亮；否则只动列表行按钮，不碰播放器
     if (sameTrack(t, S.current)) {
       var btn = $('#btnCache');
       if (btn) btn.classList.add('on');
     }
-    // 歌词独立缓存：失败不影响音频；封面也并行缓存，弱网/离线秒开
+    // 歌词/封面独立缓存：失败不影响音频
     var lrcUrl = t.lrc || Source.lyricUrl(t);
     var lyricP = lrcUrl
       ? fetchLyricText(t, lrcUrl).then(function (text) {
@@ -1559,38 +1601,54 @@
       : Promise.resolve();
     var coverP = cacheCover(t);
 
-    // 分段 key 带音质维度：换音质后不复用旧码率的段
-    var segKey = key + '#' + S.quality;
-    var lastPct = -1;
-    // B站完整版缓存必须走 B站音源（重新解析拿新鲜直链），绝不能走 meta() 的试听直链
+    // B站完整版必须走 B站音源（新鲜直链），绝不能走 meta() 的试听直链
     var sourceP = bili
       ? Source.biliMeta(t).then(function (m) { return { url: m.url, pic: m.pic, from: 'bilibili', bvid: m.bvid }; })
       : meta(t);
+
     return sourceP.then(function (m) {
-      // 已有段先续传；逐段 Range 下载并立即落库，中断重进不会从头来
-      return CacheDB.getChunks(segKey).then(function (rows) {
-        var have = rows.map(function (r) { return r.i; });
-        return Source.downloadSegmented(m.url, have, function (i, buf, total) {
-          CacheDB.putChunks(segKey, [{ i: i, buf: buf }], total).catch(function () {});
+      // 先把已有段及 total 读出来：续传起点 + 进度真相源。探测失败也不清零。
+      // 同时取段号（续传起点）与进度快照（真相源）
+      return Promise.all([
+        CacheDB.getChunksInfo(segKey),
+        CacheDB.getChunks(segKey)
+      ]).then(function (pair) {
+        var info = pair[0], haveRows = pair[1];
+        var have = haveRows.map(function (r) { return r.i; });
+        var startPct = info.total ? Math.min(99, Math.round(info.bytes / info.total * 100)) : 0;
+        S.cachingPcts[key] = startPct;
+        showCacheProgress(t, startPct);
+        var dlUrl = proxyAudioUrl(m.url);
+        task.dlUrl = dlUrl;
+        // 单连接流式下载：have 传已落库段号（从断点续），total 传已知总长（探测融入下载响应）
+        return Source.downloadSegmented(dlUrl, have, function (i, buf, total) {
+          // 每段落库：失败要可见并计数，不再 .catch 静默吞掉
+          return CacheDB.putChunks(segKey, [{ i: i, buf: buf }], total).catch(function () {
+            task.putFail++;
+          });
         }, function (pct) {
-          // 进度绑到被缓存歌 t 的按钮上；切歌后不污染新歌的播放器/列表
-          setCacheProgress(pct, t);
-          if (pct - lastPct < 4) return;
-          lastPct = pct;
-          // 状态栏只在被缓存歌仍是当前播放歌时才更新，避免覆盖切歌后的歌手信息
-          if (!silent && sameTrack(t, S.current)) setStatus('缓存 ' + pct + '%');
-        }, { weakNet: S.weakNet }).then(function (res) {
-          // 弱网下个别段重试仍失败：已成功的段已落库，返回信号让 UI 提示续传，
-          // 不再抛 "Failed to fetch" 打断用户。
-          if (res && res.failed && res.failed.length) return { partial: true, failed: res.failed };
-          return CacheDB.getChunks(segKey);
+          // 进度同时写内存与 DB 真相（DB 由段落库时写入）；显示只按被缓存歌 t 定位
+          S.cachingPcts[key] = pct;
+          showCacheProgress(t, pct);
+        }, { weakNet: S.weakNet, total: info.total }).then(function (res) {
+          if (res && res.failed === 'INCOMPLETE') return { partial: true };
+          // 下载声称完成：从 DB 读回真实段落，校验连续性与完整性后才合成 blob
+          return CacheDB.getChunksInfo(segKey).then(function (after) {
+            var expected = after.total ? Math.ceil(after.total / SEG_SIZE) : 0;
+            if (!after.count || after.bytes < 10000) throw new Error('分段缓存为空');
+            // 连续性：maxIdx 之后的段号应恰好覆盖 0..maxIdx（允许最后一段不足）
+            if (expected && after.maxIdx + 1 < expected) return { partial: true };
+            if (task.putFail) return { partial: true };
+            return CacheDB.getChunks(segKey);
+          });
         });
       });
     }).then(function (res) {
+      task.done = true;
       if (res && res.partial) {
         delete S.cachingKeys[key];
         setCacheProgress(null, t);
-        updatePlayerMeta();
+        delete S.cachingPcts[key];
         if (sameTrack(t, S.current)) setStatus('网络不稳，已保留进度 · 点缓存可续传');
         if (!silent) toast('已保留已下载部分，联网稳定后点缓存继续');
         return;
@@ -1604,12 +1662,15 @@
         meta: { id: t.id, n: t.n, a: t.a, al: t.al, d: t.d, s: t.s || 'tencent', from: bili ? 'bilibili' : 'netease' },
         blob: blob, at: Date.now(), q: S.quality, from: bili ? 'bilibili' : 'netease'
       }).then(function () { return blob; });
-    }).then(function () {
+    }).then(function (blob) {
+      if (!blob) return;  // partial 分支已 return，不走到这
       return Promise.all([lyricP, coverP, CacheDB.delChunks(segKey)]).catch(function () {});
-    }).then(function () {
+    }).then(function (blob) {
+      if (!blob) return;
       delete S.cachingKeys[key];
+      delete S.cacheTasks[key];
+      delete S.cachingPcts[key];
       setCacheProgress(100, t);
-      // 先反馈，再干活：容量淘汰与全量刷新不挡住这一刻的 UI
       updateCounts();
       markCachedInList(t);
       updatePlayerMeta();  // 基于 S.current 渲染，切歌后仍是当前歌的正确信息
@@ -1622,10 +1683,11 @@
         }).catch(function () {});
       }, 0);
     }).catch(function (e) {
+      task.done = true;
       delete S.cachingKeys[key];
       setCacheProgress(null, t);
+      delete S.cachingPcts[key];
       updatePlayerMeta();
-      // 弱网下段已部分落库，提示可续传而非笼统失败
       if (!silent) toast('缓存中断：' + friendlyErr(e) + '，已下载部分可续传');
     });
   }
@@ -2128,9 +2190,14 @@
       // 复用分段缓存能力：单段失败可重试，避免弱网整首下载超时
       var segKey = key + '#' + S.quality;
       return meta(t).then(function (m) {
-        return CacheDB.getChunks(segKey).then(function (rows) {
-          return Source.downloadSegmented(m.url, rows.map(function (r) { return r.i; }),
-            function (i, buf, total) { return CacheDB.putChunks(segKey, [{ i: i, buf: buf }], total).catch(function () {}); });
+        return Promise.all([
+          CacheDB.getChunks(segKey),
+          CacheDB.getChunksInfo(segKey)
+        ]).then(function (pair) {
+          var have = pair[0].map(function (r) { return r.i; });
+          return Source.downloadSegmented(proxyAudioUrl(m.url), have,
+            function (i, buf, total) { return CacheDB.putChunks(segKey, [{ i: i, buf: buf }], total).catch(function () {}); },
+            null, { weakNet: S.weakNet, total: pair[1].total });
         }).then(function () { return CacheDB.getChunks(segKey); });
       }).then(function (rows) {
         if (!rows || !rows.length) throw new Error('下载为空');

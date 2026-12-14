@@ -14,11 +14,15 @@ var ERROR_HEADERS = {
 function allowed(host) {
   var h = String(host || '').toLowerCase();
   return /(^|\.)kuwo\.cn$/.test(h) || /(^|\.)migu\.cn$/.test(h) ||
-    /(^|\.)musicapp\.migu\.cn$/.test(h) || /(^|\.)hdslb\.com$/.test(h);
+    /(^|\.)musicapp\.migu\.cn$/.test(h) || /(^|\.)hdslb\.com$/.test(h) ||
+    // 网易云音频 CDN：加入同源代理，让 WebView 极弱网下的分段缓存走同源稳定链路，
+    // 不再直连跨域 CDN（CORS/重定向/TLS 在弱网 WebView 里是缓存必败的主因）。
+    /(^|\.)music\.126\.net$/.test(h);
 }
 function refererFor(host) {
   if (/(^|\.)kuwo\.cn$/i.test(host)) return 'https://www.kuwo.cn/';
   if (/(^|\.)hdslb\.com$/i.test(host)) return 'https://www.bilibili.com/';
+  if (/(^|\.)music\.126\.net$/i.test(host)) return 'https://music.163.com/';
   return 'https://y.migu.cn/';
 }
 function jsonError(msg, status) {

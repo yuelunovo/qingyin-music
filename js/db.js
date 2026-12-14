@@ -98,6 +98,24 @@
       });
     },
 
+    /* 已落库分段的进度快照：{count, bytes, total, maxIdx}。
+       作为缓存进度的唯一真相源——切歌/DOM 重建后据此恢复，不依赖内存态。 */
+    getChunksInfo: function (key, partSize) {
+      return DB.getChunks(key).then(function (rows) {
+        var size = partSize || 512 * 1024;
+        var bytes = 0, total = 0, maxIdx = -1;
+        rows.forEach(function (r) {
+          var seg = 0;
+          if (r.buf) seg = r.buf.byteLength || (r.buf.size || 0);
+          if (!seg) seg = size;
+          bytes += seg;
+          if (r.total > total) total = r.total;
+          if (typeof r.i === 'number' && r.i > maxIdx) maxIdx = r.i;
+        });
+        return { count: rows.length, bytes: bytes, total: total, maxIdx: maxIdx };
+      });
+    },
+
     delChunks: function (key) {
       return DB.getChunks(key).then(function (rows) {
         if (!rows.length) return 0;

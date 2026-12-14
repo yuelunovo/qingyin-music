@@ -197,77 +197,157 @@
     }, function (e) { clearTimeout(timer); throw e; });
   }
 
-  /* 分段下载：逐段 Range 请求，每段落库回调 onPart(i, buf, total)，支持断点续传。
-     have = 已缓存的段号数组，跳过不重复下；onProgress(pct, gotBytes)。
-     o.weakNet：极弱网模式——单段超时 90s、失败重试 3 次并做第二轮补漏，避免一次抖动就 partial。
-     段与段串行，避免弱网并发把带宽打满；真超时会 abort 底层请求，不堆积。 */
-  function downloadSegmented(url, have, onPart, onProgress, o) {
-    var weak = !!(o && o.weakNet);
-    var segTimeout = weak ? 90000 : 30000;
-    var segTries = weak ? 3 : 5;
-    var segBackoff = weak ? 1500 : 900;
-    var done = Object.create(null);
-    (have || []).forEach(function (i) { done[i] = true; });
-    return probeRange(url, o).then(function (info) {
-      if (!info.ranged || !info.total) {
-        // 不支持 Range：退回整首流式下载，弱网下大幅放宽超时，仍按固定段回调便于统一落库
-        return downloadOne(url, function (pct) { if (onProgress) onProgress(pct); },
-          weak ? 3 : 5, weak ? 300000 : 120000, 1000).then(function (blob) {
-          return blobBuffer(blob).then(function (buf) {
-            var size = NET.partSize, n = Math.ceil(buf.byteLength / size);
-            for (var i = 0; i < n; i++) {
-              var part = buf.slice(i * size, Math.min((i + 1) * size, buf.byteLength));
-              if (onPart) onPart(i, part, info.total || buf.byteLength);
-            }
-            return { total: buf.byteLength, parts: n };
-          });
-        });
-      }
-      var size = NET.partSize;
-      var count = Math.ceil(info.total / size);
-      var got = 0;
-      Object.keys(done).forEach(function (i) {
-        if (done[i]) got += Math.min(size, info.total - i * size);
-      });
-      if (onProgress) onProgress(Math.round(got / info.total * 100));
+  /* 把多块 Uint8Array 拼成一段 ArrayBuffer（无 Blob.arrayBuffer 依赖） */
+  function concatParts(parts, len) {
+    if (parts.length === 1) return parts[0];
+    var out = new Uint8Array(len), off = 0;
+    for (var i = 0; i < parts.length; i++) { out.set(parts[i], off); off += parts[i].byteLength; }
+    return out.buffer;
+  }
 
-      function trySegment(start, end) {
-        function attempt(i) {
-          return fetchSegment(url, { headers: { Range: 'bytes=' + start + '-' + end } }, segTimeout)
-            .then(function (buf) { if (!buf || buf.byteLength < 1) throw new Error('空段'); return buf; })
-            .catch(function (e) {
-              if (i >= segTries) throw e;
-              return sleep(Math.min(6000, segBackoff * Math.pow(1.7, i - 1)) + Math.random() * 250)
-                .then(function () { return attempt(i + 1); });
-            });
-        }
-        return attempt(1);
-      }
-      // 一轮：串行下载给定段号，成功的立即落库+报进度，失败的收集起来
-      function pass(indices) {
-        var chain = Promise.resolve(), failed = [];
-        indices.forEach(function (idx) {
-          chain = chain.then(function () {
-            var start = idx * size, end = Math.min(start + size, info.total) - 1;
-            return trySegment(start, end).then(function (buf) {
-              if (onPart) onPart(idx, buf, info.total);
-              got += buf.byteLength;
-              if (onProgress) onProgress(Math.round(got / info.total * 100));
-            }).catch(function () { failed.push(idx); });
-          });
-        });
-        return chain.then(function () { return failed; });
-      }
-      var todo = [];
-      for (var i = 0; i < count; i++) if (!done[i]) todo.push(i);
-      // 第一轮 +（弱网）第二轮只补失败段：一次抖动不再直接判 partial
-      return pass(todo).then(function (failed) {
-        if (!failed.length || !weak) return failed;
-        return pass(failed);
-      }).then(function (failed) {
-        return { total: info.total, parts: count, failed: failed };
+  /* ============================================================================
+     缓存下载 v2（治根）：单连接流式 + 断点续传。
+
+     旧实现先发一个独立的 `Range: bytes=0-0` 探测请求拿 total，极弱网下这个探测
+     最易失败——一旦失败就返回 total=0，退化成整首下载，已下的段全部作废、进度
+     清零，这就是"缓存一部分又清零、一次都成不了"的根因。而且每段一个独立 Range
+     请求＝多次 TLS 握手，弱网 WebView 下握手就超时。
+
+     新实现：
+       · 不单独探测。直接一个 fetch 带 `Range: bytes=<续传点>-` 从头读到尾，
+         total 从这次响应的 Content-Range / Content-Length 拿（探测融入下载，零额外请求）。
+       · 单连接顺序流式读取，按 partSize 切段回调 onPart 落库；段天然连续。
+       · 续传点 = 已连续落库的段数 × partSize；重连用 committed 集合推进，
+         连接被掐断后从已落库处继续，绝不从头来。
+       · 卡死判定用"距上次收到数据超过 stallMs"而非"总时长超时"——弱网慢但不中断
+         就该让它慢慢下；总时长超时是弱网必败的元凶。
+       · 进度 = 已落库字节 / total，单调递增，切换/重建 DOM 后由 IndexedDB 恢复。
+     ============================================================================ */
+  function downloadSegmented(url, have, onPart, onProgress, o) {
+    o = o || {};
+    var weak = !!(o.weakNet);
+    var size = NET.partSize;
+    var tries = weak ? 3 : 2;
+    var knownTotal = Number(o.total) || 0;
+
+    var done = Object.create(null);       // 调用方传入的已有段
+    var committed = Object.create(null);  // 本次已确认落库（含传入段）
+    (have || []).forEach(function (i) { if (i >= 0 && i === (i | 0)) { done[i] = true; committed[i] = true; } });
+
+    function contiguousEnd() { var p = 0; while (committed[p]) p++; return p; }
+    function committedBytes(total) {
+      var b = 0;
+      Object.keys(committed).forEach(function (i) {
+        var seg = total ? Math.min(size, Math.max(0, total - i * size)) : size;
+        b += seg;
       });
-    });
+      return b;
+    }
+    function reportProgress(total) {
+      if (!onProgress || !total) return;
+      var pct = Math.min(100, Math.round(committedBytes(total) / total * 100));
+      if (pct > lastPct) { lastPct = pct; onProgress(pct); }
+    }
+    var lastPct = -1;
+
+    /* 解析响应：判断服务端是否真的认了 Range。
+       请求了 Range 但返回 200（服务端忽略 Range）→ 收到的是从 0 开始的完整文件，
+       effectiveStart 必须归 0，否则续传切片会错位、拼出损坏音频。 */
+    function parseRange(r, requestStart) {
+      var cr = r.headers.get('Content-Range') || '';
+      var m = cr.match(/\/(\d+)/);
+      var ranged = r.status === 206 && m;
+      var total = ranged ? Number(m[1]) : (Number(r.headers.get('Content-Length')) || 0);
+      if (!total) total = knownTotal;
+      return { ranged: ranged, total: total, effectiveStart: ranged ? requestStart : 0 };
+    }
+
+    /* 无 AbortController 的老 WebView 兜底：普通 Range fetch，拿 ArrayBuffer 一次性切段 */
+    function plainFetch(start) {
+      var headers = start > 0 ? { Range: 'bytes=' + start + '-' } : {};
+      return fetch(url, { headers: headers, cache: 'default' }).then(function (r) {
+        if (!r.ok && r.status !== 206 && r.status !== 200) { var e = new Error('HTTP ' + r.status); e.status = r.status; throw e; }
+        var info = parseRange(r, start);
+        var p = r.arrayBuffer ? r.arrayBuffer() : r.blob().then(blobBuffer);
+        return p.then(function (buf) { return { buf: buf, total: info.total, start: info.effectiveStart }; });
+      });
+    }
+
+    /* 单连接流式读取：stall watchdog 只在"长时间无数据"时 abort，不按总时长掐断。
+       onBytes(absoluteBytes, total) 每读到一批数据就回调，用于实时进度（单调递增）。 */
+    function streamFetch(start, onBytes) {
+      if (typeof AbortController === 'undefined') return plainFetch(start);
+      var ctrl = new AbortController();
+      var lastData = Date.now();
+      var stallMs = weak ? 75000 : 40000;
+      var wd = setInterval(function () { if (Date.now() - lastData > stallMs) ctrl.abort(); }, 5000);
+      var headers = start > 0 ? { Range: 'bytes=' + start + '-' } : {};
+      return fetch(url, { headers: headers, signal: ctrl.signal, cache: 'default' }).then(function (r) {
+        if (!r.ok && r.status !== 206 && r.status !== 200) { var e = new Error('HTTP ' + r.status); e.status = r.status; throw e; }
+        var info = parseRange(r, start);
+        var total = info.total, effStart = info.effectiveStart;
+        // 老 WebView 无 ReadableStream：退回一次性 arrayBuffer
+        if (!r.body || !r.body.getReader) {
+          var p = r.arrayBuffer ? r.arrayBuffer() : r.blob().then(blobBuffer);
+          return p.then(function (buf) { clearInterval(wd); return { buf: buf, total: total, start: effStart }; });
+        }
+        var reader = r.body.getReader(), parts = [], got = 0;
+        function pump() {
+          return reader.read().then(function (res) {
+            if (res.done) { clearInterval(wd); return { buf: concatParts(parts, got), total: total, start: effStart }; }
+            parts.push(res.value); got += res.value.length; lastData = Date.now();
+            // 实时进度：已下绝对字节 = 实际起点 + 本次已读；单调不倒退
+            if (onBytes && total) onBytes(effStart + got, total);
+            return pump();
+          });
+        }
+        return pump();
+      }, function (e) { clearInterval(wd); throw e; });
+    }
+
+    function attempt(n) {
+      var start = contiguousEnd() * size;
+      // 已有段已覆盖整个文件：无需任何网络请求，直接完成（省一次往返，弱网尤甚）
+      if (knownTotal && start >= knownTotal) {
+        if (onProgress) onProgress(100);
+        return Promise.resolve({ total: knownTotal, failed: [] });
+      }
+      // 实时进度回调：用绝对字节算百分比，只有比已上报值大才更新（严格单调）
+      function onBytes(absBytes, total) {
+        if (!onProgress || !total) return;
+        var pct = Math.min(100, Math.round(absBytes / total * 100));
+        if (pct > lastPct) { lastPct = pct; onProgress(pct); }
+      }
+      return streamFetch(start, onBytes).then(function (out) {
+        var total = out.total || knownTotal;
+        var buf = out.buf;
+        // 请求了续传(start>0)但服务端没认 Range(out.start=0)→拿到完整文件：
+        // 旧段可能已过期（如签名刷新），清空 committed 用新数据全部覆盖，避免拼出混合损坏音频。
+        if (start > 0 && out.start === 0) {
+          Object.keys(committed).forEach(function (i) { delete committed[i]; });
+          lastPct = -1; // 从头计进度（这次是完整文件，覆盖后即完整）
+        }
+        var baseIdx = Math.floor(out.start / size);
+        var segs = Math.ceil(buf.byteLength / size);
+        for (var k = 0; k < segs; k++) {
+          var idx = baseIdx + k;
+          if (committed[idx]) continue;
+          var part = buf.slice(k * size, Math.min((k + 1) * size, buf.byteLength));
+          if (!part.byteLength) continue;
+          // onPart 可能异步落库；即使本次调用方失败，段仍在 committed，重试不会重复下载它
+          if (onPart) onPart(idx, part, total);
+          committed[idx] = true;
+        }
+        reportProgress(total);
+        return { total: total, failed: [] };
+      }).catch(function (e) {
+        // 连接被掐断/异常：已落库的段保留。还有重试次数就从新续传点继续，不清零。
+        if (n >= tries) return { total: knownTotal, failed: 'INCOMPLETE' };
+        var wait = Math.min(5000, 1200 * n) + Math.random() * 250;
+        return sleep(wait).then(function () { return attempt(n + 1); });
+      });
+    }
+    return attempt(1);
   }
 
   /* QQ 音乐搜索：独立并行音源，失败返回空不影响其他平台 */
@@ -407,6 +487,17 @@
     // B站图床常返回 //i1.hdslb.com/... 协议相对 URL；在 http 本地/站点下会被解析成
     // http:// 并触发 403 混合内容，统一补 https:
     return String(u || '').replace(/^http:\/\//, 'https://').replace(/^\/\//, 'https://');
+  }
+  /* 音频下载 URL 统一走同源代理：网易云裸跨域 CDN 在极弱网 WebView 下 CORS/重定向/
+     多次 TLS 握手是缓存必败主因。酷我/B站本就是 /api/stream，不再二次包装。 */
+  function proxyAudioUrl(u) {
+    u = String(u || '');
+    if (!u || /^\/api\//.test(u) || /^blob:/.test(u)) return u;
+    try {
+      var h = new URL(u).hostname.toLowerCase();
+      if (/(^|\.)music\.126\.net$/.test(h)) return '/api/stream?url=' + encodeURIComponent(u);
+    } catch (e) {}
+    return u;
   }
   /* B站图床有 Referer 防盗链，浏览器直连 403；同源 /api/stream 会带 Referer 代理。 */
   function biliPic(u) {
@@ -762,7 +853,9 @@
     },
 
     /* 统一弱网重试请求：给歌词/封面/接口用，失败自动退避重试 */
-    fetchRetry: fetchRetry
+    fetchRetry: fetchRetry,
+    /* 音频下载 URL 同源代理包装（网易云走 /api/stream） */
+    proxyAudioUrl: proxyAudioUrl
   };
 
   global.Source = Source;
