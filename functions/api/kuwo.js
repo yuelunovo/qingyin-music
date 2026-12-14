@@ -10,8 +10,20 @@ var HEADERS = {
   'Access-Control-Allow-Origin': '*'
 };
 
+/* 酷我把 & 等字符做了双重转义：原始字节是 \\u0026，JSON 解析后残留成字面 "\u0026"。
+   这里把字面 \uXXXX（含代理对）还原为真实字符，例："周杰伦\u0026那英" → "周杰伦&那英"。 */
+function decodeEscapes(s) {
+  return String(s == null ? '' : s)
+    .replace(/\\u(d[89ab][0-9a-f]{2})\\u(d[c-f][0-9a-f]{2})/gi, function (m, hi, lo) {
+      return String.fromCharCode(parseInt(hi, 16), parseInt(lo, 16));
+    })
+    .replace(/\\u([0-9a-fA-F]{4})/g, function (m, hex) {
+      return String.fromCharCode(parseInt(hex, 16));
+    });
+}
 function strip(s) {
-  return String(s == null ? '' : s).replace(/<[^>]*>/g, '').replace(/&nbsp;/g, ' ').replace(/&#\d+;/g, ' ').trim();
+  return decodeEscapes(String(s == null ? '' : s))
+    .replace(/<[^>]*>/g, '').replace(/&nbsp;/g, ' ').replace(/&#\d+;/g, ' ').trim();
 }
 function safe(u) {
   return String(u || '').replace(/^http:\/\//, 'https://').replace(/\+/g, '%2B');
@@ -224,9 +236,9 @@ async function kuwoUrl(id, name, artist, br) {
           return {
             url: url,
             br: Number(info.bitrate) ? Number(info.bitrate) * 1000 : ({ 8: 999000, 4: 320000 }[bitrate] || 128000),
-            title: info.song,
-            artist: info.singer,
-            pic: info.picture ? safe(info.picture) : ''
+            title: strip(info.song),
+            artist: strip(info.singer),
+            pic: info.picture ? safe(strip(info.picture)) : ''
           };
         })().catch(function () { return null; }));
       })(keys[k], order[i]);

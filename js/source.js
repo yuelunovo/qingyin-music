@@ -71,8 +71,20 @@
     return task;
   }
 
+  /* 酷我上游双重转义：JSON 解析后残留字面 \uXXXX（如 \u0026 实为 &），统一解码。
+     代理对先合并；只用 fromCharCode 以兼容老安卓 WebView。 */
+  function decodeEscapes(s) {
+    return String(s == null ? '' : s)
+      .replace(/\\u(d[89ab][0-9a-f]{2})\\u(d[c-f][0-9a-f]{2})/gi, function (m, hi, lo) {
+        return String.fromCharCode(parseInt(hi, 16), parseInt(lo, 16));
+      })
+      .replace(/\\u([0-9a-fA-F]{4})/g, function (m, hex) {
+        return String.fromCharCode(parseInt(hex, 16));
+      });
+  }
+
   function strip(s) {
-    return String(s == null ? '' : s).replace(/<[^>]*>/g, '').trim();
+    return decodeEscapes(String(s == null ? '' : s)).replace(/<[^>]*>/g, '').trim();
   }
 
   function normalizeQQ(d) {
