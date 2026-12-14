@@ -783,6 +783,62 @@
     syncProgress();
   }
 
+  /* 在线播放：缓存缺失/损坏时的统一回退路径 */
+  function playOnline(track) {
+    if (!S.online) { toast('该歌曲尚未缓存，离线无法播放'); return; }
+    setStatus('加载中…');
+    meta(track).then(function (m) {
+      if (S.current !== track) return;
+      audio.src = m.url;
+      audio.play().catch(function () {
+        updatePlayerMeta();
+        toast('播放失败，点击播放重试');
+      });
+    }).catch(function (e) {
+      if (S.current !== track) return;
+      // v27.9.0：不再自动删歌。无直链只如实提示，可手动点"B站完整版"换源
+      toast(friendlyErr(e) + '，无法获取播放地址（可点 B站完整版）');
+      setStatus('音源不可用');
+    });
+  }
+
+  /* 缓存完整性校验：损坏或不完整（只存了片段）绝不能直接塞给 audio，
+     否则用户只会听到半首歌。size 快速比对 + 临时 Audio 读时长双重校验。 */
+  function validateCachedAudio(row) {
+    return new Promise(function (resolve) {
+      var blob = row && row.blob;
+      if (!blob || blob.size < 10000) return resolve(false);
+      if (row.size && blob.size < row.size * 0.98) return resolve(false);
+      var a = new Audio(), u = URL.createObjectURL(blob), done = false;
+      function finish(ok) {
+        if (done) return;
+        done = true;
+        clearTimeout(timer);
+        try { a.removeAttribute('src'); a.load(); } catch (e) {}
+        URL.revokeObjectURL(u);
+        resolve(ok);
+      }
+      var timer = setTimeout(function () { finish(false); }, 3000);
+      a.preload = 'metadata';
+      a.onloadedmetadata = function () {
+        var d = a.duration;
+        // 老缓存没有 dur：只排除明显损坏（<10s）；有 dur 则要求 ≥80%，容忍封装差异
+        finish(isFinite(d) && d >= 10 && (!row.dur || d >= row.dur * 0.8));
+      };
+      a.onerror = function () { finish(false); };
+      a.src = u;
+    });
+  }
+  /* 缓存损坏：删除坏缓存（含歌词/分段），刷新状态后回退在线 */
+  function dropBadCache(row, track) {
+    return CacheDB.del('tracks', row.id)
+      .then(function () { return CacheDB.del('lyrics', row.id).catch(function () {}); })
+      .then(function () { return CacheDB.delChunks(segKeyFor(track, row.from === 'bilibili')); })
+      .then(refreshCache).then(function () {
+        updateCounts(); updatePlayerMeta(); renderView();
+      }).catch(function () {});
+  }
+
   function play(track) {
     if (!track) return;
     stopAudio();
@@ -800,40 +856,23 @@
       return (biliRow && biliRow.blob) ? biliRow : CacheDB.get('tracks', key);
     }).then(function (row) {
       if (S.current !== track) return;
-      if (row && row.blob) {
-        if (S.objectUrl) URL.revokeObjectURL(S.objectUrl);
-        S.objectUrl = URL.createObjectURL(row.blob);
-        audio.src = S.objectUrl;
-        setStatus((row.from === 'bilibili' ? 'B站完整版 · 离线' : '离线播放'));
-        audio.play().catch(function () {});
-        return;
-      }
-      if (!S.online) { toast('该歌曲尚未缓存，离线无法播放'); return; }
-      setStatus('加载中…');
-      meta(track).then(function (m) {
-        if (S.current !== track) return;
-        audio.src = m.url;
-        audio.play().catch(function () {
-          updatePlayerMeta();
-          toast('播放失败，点击播放重试');
-        });
-      }).catch(function (e) {
-        if (S.current !== track) return;
-        // v27.9.0：不再自动删歌。无直链只如实提示，可手动点"B站完整版"换源
-        toast(friendlyErr(e) + '，无法获取播放地址（可点 B站完整版）');
-        setStatus('音源不可用');
+      if (!row || !row.blob) { playOnline(track); return; }
+      validateCachedAudio(row).then(function (ok) {
+        if (S.current !== track) return;  // 校验期间用户切歌了，丢弃这次结果
+        if (ok) {
+          if (S.objectUrl) URL.revokeObjectURL(S.objectUrl);
+          S.objectUrl = URL.createObjectURL(row.blob);
+          audio.src = S.objectUrl;
+          setStatus((row.from === 'bilibili' ? 'B站完整版 · 离线' : '离线播放'));
+          audio.play().catch(function () {});
+          return;
+        }
+        // 缓存损坏/不完整：删掉坏缓存再回退在线，避免下次点歌又播片段
+        dropBadCache(row, track);
+        if (S.online) { toast('缓存不完整，已改为在线播放'); playOnline(track); }
+        else { toast('缓存已损坏，请联网后重新缓存'); setStatus('缓存已损坏 · 请联网重新缓存'); }
       });
-    }).catch(function () {
-      meta(track).then(function (m) {
-        if (S.current !== track) return;
-        audio.src = m.url;
-        audio.play().catch(function () { toast('播放失败，点击播放重试'); });
-      }).catch(function (e) {
-        if (S.current !== track) return;
-        toast(friendlyErr(e) + '，无法获取播放地址（可点 B站完整版）');
-        setStatus('音源不可用');
-      });
-    });
+    }).catch(function () { if (S.current === track) playOnline(track); });
 
     loadLyric(track);
     renderView();
@@ -1680,6 +1719,8 @@
     return sourceP.then(function (m) {
       // 播放卡顿可能已在直链解析阶段暂停本任务：不再发起下载，直接静默收尾
       if (controller && controller.signal.aborted) return { failed: 'CANCELLED' };
+      // 预期时长随任务保存：写完 tracks 后供播放前校验，识别"缓存了试听片段"的情况
+      task.expDur = (m && m.dur) || t.d || 0;
       // 先把已有段及 total 读出来：续传起点 + 进度真相源。探测失败也不清零。
       // 同时取段号（续传起点）与进度快照（真相源）
       return Promise.all([
@@ -1712,6 +1753,8 @@
             if (!after.count || after.bytes < 10000) throw new Error('分段缓存为空');
             // 连续性：maxIdx 之后的段号应恰好覆盖 0..maxIdx（允许最后一段不足）
             if (expected && after.maxIdx + 1 < expected) return { partial: true };
+            // 字节数必须达到音频总长：段号齐全但某段落库短了，也会导致合成后只能播片段
+            if (after.total && after.bytes < after.total * 0.99) return { partial: true };
             if (task.putFail) return { partial: true };
             return CacheDB.getChunks(segKey);
           });
@@ -1745,7 +1788,9 @@
       return CacheDB.put('tracks', {
         id: key,
         meta: { id: t.id, n: t.n, a: t.a, al: t.al, d: t.d, s: t.s || 'tencent', from: bili ? 'bilibili' : 'netease' },
-        blob: blob, at: Date.now(), q: S.quality, from: bili ? 'bilibili' : 'netease'
+        blob: blob, at: Date.now(), q: S.quality, from: bili ? 'bilibili' : 'netease',
+        // 完整性校验元数据：播前核对字节数与时长，识别截断/损坏缓存
+        size: blob.size, dur: task.expDur || t.d || 0
       }).then(function () { return blob; });
     }).then(function (blob) {
       if (!blob) return;  // partial 分支已 return，不走到这
@@ -2281,7 +2326,11 @@
     var audioP;
     var key = (t.s || 'tencent') + ':' + t.id;
     audioP = CacheDB.get('tracks', key).then(function (row) {
-      if (row && row.blob) return row.blob;
+      // 损坏/不完整的缓存不能被下载出去，否则本地文件也是半首歌
+      if (row && row.blob) return validateCachedAudio(row).then(function (ok) { return ok ? row.blob : null; });
+      return null;
+    }).then(function (cachedBlob) {
+      if (cachedBlob) return cachedBlob;
       // 复用分段缓存能力：单段失败可重试，避免弱网整首下载超时
       var segKey = key + '#' + S.quality;
       return meta(t).then(function (m) {
