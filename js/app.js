@@ -477,11 +477,10 @@
         '<span class="t-album">' + esc(t.al || '—') + '</span>' +
         '<span class="t-time">' + (t.d ? fmt(t.d) : '—') + '</span>' +
         '<span class="t-act">' +
-          '<button class="' + (fav ? 'on' : '') + '" data-act="fav" aria-label="收藏" title="收藏"><svg><use href="#i-heart"/></svg></button>' +
+          '<button class="fav-btn ' + (fav ? 'on' : '') + '" data-act="fav" aria-label="收藏" title="收藏"><svg><use href="#i-heart"/></svg></button>' +
           (opts.cachedView
             ? '<button data-act="uncache" aria-label="删除缓存" title="删除缓存"><svg><use href="#i-trash"/></svg></button>'
-            : '<button class="cache-btn ' + (cached ? 'on' : '') + '" data-act="cache" aria-label="缓存" title="' + (cached ? '已缓存' : '缓存到本地') + '"><svg><use href="#' + (cached ? 'i-cached' : 'i-download') + '"/></svg><span class="cache-pct"></span></button>') +
-          '<div class="mini"><button data-act="remove" title="从列表移除"><svg><use href="#i-close"/></svg></button></div>' +
+            : '<button class="cache-btn ' + (cached ? 'on' : '') + '" data-act="cache" aria-label="' + (cached ? '取消缓存' : '缓存') + '" title="' + (cached ? '点一下取消缓存' : '缓存到本地') + '"><svg><use href="#' + (cached ? 'i-cached' : 'i-download') + '"/></svg><span class="cache-pct"></span></button>') +
         '</span></div>';
     }).join('') + '</div>';
   }
@@ -501,7 +500,7 @@
           if (!t) return;
           var act = btn.dataset.act;
           if (act === 'fav') toggleFav(t);
-          else if (act === 'cache') cacheTrack(t);
+          else if (act === 'cache') toggleCache(t);
           else if (act === 'uncache') {
             var k = (t.s || 'tencent') + ':' + t.id;
             CacheDB.del('tracks', k).then(function () { return refreshCache(); }).then(function () {
@@ -1568,6 +1567,41 @@
     if (sameTrack(t, S.current) && pct > 0) setStatus('缓存 ' + pct + '%');
   }
 
+  /* 缓存按钮 toggle：未缓存→开始；缓存中→取消(中止下载+清段+清状态)；已缓存→删除。
+     同一入口同时服务列表行、播放器、沉浸页按钮，行为始终一致。 */
+  function toggleCache(t, silent) {
+    var bili = isBiliSource(t);
+    var key = cacheKey(t, bili);
+    var segKey = segKeyFor(t, bili);
+    var task = (S.cacheTasks || {})[key];
+    // 1) 正在缓存：点一下取消。真中止 fetch，避免继续下载/写段；已下载部分清空。
+    if (S.cachingKeys[key] && task && !task.done) {
+      if (task.ctrl) { try { task.ctrl.cancel(); } catch (e) {} }
+      delete S.cachingKeys[key];
+      delete S.cacheTasks[key];
+      delete S.cachingPcts[key];
+      setCacheProgress(null, t);
+      CacheDB.delChunks(segKey).catch(function () {});
+      updatePlayerMeta();
+      if (!silent) toast('已取消缓存：' + t.n);
+      return Promise.resolve();
+    }
+    // 2) 已缓存：点一下删除（含音频/歌词/分段）
+    if (S.cacheRows.some(function (r) { return r.id === key; })) {
+      CacheDB.del('tracks', key)
+        .then(function () { return CacheDB.del('lyrics', key).catch(function () {}); })
+        .then(function () { return CacheDB.delChunks(segKey); })
+        .then(function () { return refreshCache(); })
+        .then(function () {
+          renderView(); updateCounts(); updatePlayerMeta();
+          if (!silent) toast('已取消缓存：' + t.n);
+        }).catch(function () { toast('取消缓存失败，请重试'); });
+      return Promise.resolve();
+    }
+    // 3) 未缓存：开始缓存
+    return cacheTrack(t, silent);
+  }
+
   function cacheTrack(t, silent) {
     var bili = isBiliSource(t);
     var key = cacheKey(t, bili);
@@ -1584,9 +1618,12 @@
     S.cachingPcts = S.cachingPcts || {};
     S.cachingPcts[key] = 0;
     S.cacheTasks = S.cacheTasks || {};
+    // 取消令牌：外部 cancel 时真中止 fetch（老 WebView 无 AbortController 时只标记）
+    var controller = (typeof AbortController !== 'undefined') ? new AbortController() : null;
     // 任务句柄完全独立于 S.current：切歌不影响它，它也不碰别的歌的 UI
     var task = S.cacheTasks[key] = { key: key, t: t, segKey: segKey, bili: bili, silent: silent,
-      putFail: 0, done: false, startedAt: Date.now() };
+      putFail: 0, done: false, startedAt: Date.now(),
+      ctrl: controller ? { cancel: function () { try { controller.abort(); } catch (e) {} } } : null };
     // 缓存的是当前播放歌时，播放器按钮点亮；否则只动列表行按钮，不碰播放器
     if (sameTrack(t, S.current)) {
       var btn = $('#btnCache');
@@ -1630,7 +1667,7 @@
           // 进度同时写内存与 DB 真相（DB 由段落库时写入）；显示只按被缓存歌 t 定位
           S.cachingPcts[key] = pct;
           showCacheProgress(t, pct);
-        }, { weakNet: S.weakNet, total: info.total }).then(function (res) {
+        }, { weakNet: S.weakNet, total: info.total, signal: controller ? controller.signal : null }).then(function (res) {
           if (res && res.failed === 'INCOMPLETE') return { partial: true };
           // 下载声称完成：从 DB 读回真实段落，校验连续性与完整性后才合成 blob
           return CacheDB.getChunksInfo(segKey).then(function (after) {
@@ -1645,6 +1682,8 @@
       });
     }).then(function (res) {
       task.done = true;
+      // 用户主动取消：状态/UI/分段已由 toggleCache 清理，这里静默收尾，不弹中断。
+      if ((controller && controller.signal.aborted) || (res && res.failed === 'CANCELLED')) return;
       if (res && res.partial) {
         delete S.cachingKeys[key];
         setCacheProgress(null, t);
@@ -1688,6 +1727,8 @@
       setCacheProgress(null, t);
       delete S.cachingPcts[key];
       updatePlayerMeta();
+      // 用户主动取消：toggleCache 已清理并提示，这里不再重复弹中断
+      if (controller && controller.signal.aborted) return;
       if (!silent) toast('缓存中断：' + friendlyErr(e) + '，已下载部分可续传');
     });
   }
@@ -1807,7 +1848,7 @@
       b.onclick = function () { if (S.current) toggleFav(S.current); };
     });
     each(['#btnCache', '#imCache'], function (b) {
-      b.onclick = function () { if (S.current) cacheTrack(S.current); };
+      b.onclick = function () { if (S.current) toggleCache(S.current); };
     });
     each(['#btnQuality', '#imQuality'], function (b) { b.onclick = cycleQuality; });
     each(['#btnBili', '#imBili'], function (b) { b.onclick = useBiliFull; });

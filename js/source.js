@@ -293,20 +293,32 @@
       var lastData = Date.now();
       var stallMs = weak ? 75000 : 40000;
       var wd = setInterval(function () { if (Date.now() - lastData > stallMs) ctrl.abort(); }, 5000);
+      // 外部取消（用户点"取消缓存"）：把外部 signal 的 abort 接到本次 fetch。
+      // 只 abort 不做重试标记，重试判断在 attempt().catch 里统一处理。
+      var ext = o && o.signal;
+      function abortAll() { try { ctrl.abort(); } catch (e) {} }
+      if (ext) {
+        if (ext.aborted) abortAll();
+        else if (ext.addEventListener) ext.addEventListener('abort', abortAll);
+      }
+      function cleanup() {
+        clearInterval(wd);
+        if (ext && ext.removeEventListener) ext.removeEventListener('abort', abortAll);
+      }
       var headers = start > 0 ? { Range: 'bytes=' + start + '-' } : {};
       return fetch(url, { headers: headers, signal: ctrl.signal, cache: 'default' }).then(function (r) {
-        if (!r.ok && r.status !== 206 && r.status !== 200) { var e = new Error('HTTP ' + r.status); e.status = r.status; throw e; }
+        if (!r.ok && r.status !== 206 && r.status !== 200) { cleanup(); var e = new Error('HTTP ' + r.status); e.status = r.status; throw e; }
         var info = parseRange(r, start);
         var total = info.total, effStart = info.effectiveStart;
         // 老 WebView 无 ReadableStream：退回一次性 arrayBuffer
         if (!r.body || !r.body.getReader) {
           var p = r.arrayBuffer ? r.arrayBuffer() : r.blob().then(blobBuffer);
-          return p.then(function (buf) { clearInterval(wd); return { buf: buf, total: total, start: effStart }; });
+          return p.then(function (buf) { cleanup(); return { buf: buf, total: total, start: effStart }; });
         }
         var reader = r.body.getReader(), parts = [], got = 0;
         function pump() {
           return reader.read().then(function (res) {
-            if (res.done) { clearInterval(wd); return { buf: concatParts(parts, got), total: total, start: effStart }; }
+            if (res.done) { cleanup(); return { buf: concatParts(parts, got), total: total, start: effStart }; }
             parts.push(res.value); got += res.value.length; lastData = Date.now();
             // 实时进度：已下绝对字节 = 实际起点 + 本次已读；单调不倒退
             if (onBytes && total) onBytes(effStart + got, total);
@@ -314,7 +326,7 @@
           });
         }
         return pump();
-      }, function (e) { clearInterval(wd); throw e; });
+      }, function (e) { cleanup(); throw e; });
     }
 
     function attempt(n) {
@@ -353,6 +365,8 @@
         reportProgress(total);
         return { total: total, failed: [] };
       }).catch(function (e) {
+        // 用户主动取消：不再重试、不做续传，直接以 CANCELLED 结束整条链。
+        if (o && o.signal && o.signal.aborted) return { total: knownTotal, failed: 'CANCELLED' };
         // 连接被掐断/异常：已落库的段保留。还有重试次数就从新续传点继续，不清零。
         if (n >= tries) return { total: knownTotal, failed: 'INCOMPLETE' };
         var wait = Math.min(5000, 1200 * n) + Math.random() * 250;
