@@ -75,10 +75,10 @@
      代理对先合并；只用 fromCharCode 以兼容老安卓 WebView。 */
   function decodeEscapes(s) {
     return String(s == null ? '' : s)
-      .replace(/\\u(d[89ab][0-9a-f]{2})\\u(d[c-f][0-9a-f]{2})/gi, function (m, hi, lo) {
+      .replace(/\\+u(d[89ab][0-9a-f]{2})\\+u(d[c-f][0-9a-f]{2})/gi, function (m, hi, lo) {
         return String.fromCharCode(parseInt(hi, 16), parseInt(lo, 16));
       })
-      .replace(/\\u([0-9a-fA-F]{4})/g, function (m, hex) {
+      .replace(/\\+u([0-9a-fA-F]{4})/g, function (m, hex) {
         return String.fromCharCode(parseInt(hex, 16));
       });
   }
