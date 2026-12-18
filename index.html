@@ -10,7 +10,7 @@
    用户会一直跑旧代码（改了像没改）。navigate 走网络优先，本段 inline 脚本
    每次都能拿到最新，发现 SW shell 缓存版本落后就强制注销+清缓存+重载一次。 */
 (function(){
-  var APP_VER = '27.13.0';
+  var APP_VER = '27.14.0';
   window.APP_VER = APP_VER;   // 供左下角版本号显示复用，单一数据源
   if (!('serviceWorker' in navigator)) return;
   try {
@@ -34,7 +34,7 @@
 })();
 </script>
 <link rel="manifest" href="manifest.webmanifest">
-<link rel="stylesheet" href="css/style.css?v=27.13.0">
+<link rel="stylesheet" href="css/style.css?v=27.14.0">
 <title>轻音 · 免费听歌</title>
 </head>
 <body>
@@ -88,7 +88,7 @@
     <div class="side-foot">
       <div class="net-chip" id="netChip"><span class="net-dot"></span><span id="netText">在线</span></div>
       <p class="side-note">免费 · 免登录 · 高质</p>
-      <p class="ver-line">版本 v<span class="ver-num">27.13.0</span></p>
+      <p class="ver-line">版本 v<span class="ver-num">27.14.0</span></p>
     </div>
   </aside>
 
@@ -183,6 +183,15 @@
   </div>
 </div>
 
+<!-- 取消缓存确认：避免误点清掉已下载的字节 -->
+<div class="dl-dialog" id="confirmDialog" aria-hidden="true" role="dialog" aria-modal="true" aria-label="确认操作">
+  <div class="dl-card">
+    <div class="dl-head"><strong id="cfTitle">取消缓存</strong></div>
+    <p class="dl-song" id="cfMsg">确定取消吗？</p>
+    <div class="dl-actions"><button class="dl-cancel" id="cfCancel">保留</button><button class="dl-confirm" id="cfOk">确定取消</button></div>
+  </div>
+</div>
+
 <!-- 海报预览：DOM 常驻隐藏，点"生成海报"才用 Canvas 画图，零常驻请求 -->
 <div class="poster-dialog" id="posterDialog" aria-hidden="true" role="dialog" aria-modal="true" aria-label="海报预览">
   <div class="poster-card">
@@ -246,7 +255,7 @@
   </footer>
 </div>
 
-<span class="ver-float" id="verFloat" aria-hidden="true">v27.13.0</span>
+<span class="ver-float" id="verFloat" aria-hidden="true">v27.14.0</span>
 
 <div class="toast" id="toast" role="status" aria-live="polite"></div>
 
@@ -255,13 +264,13 @@
    本地 / HTTP 部署留空即可，缓存会直连音源。 */
 window.QINGYIN_CACHE_WORKER = 'https://cache.yuelunovo.dpdns.org/';
 </script>
-<script src="js/source.js?v=27.13.0"></script>
-<script src="js/db.js?v=27.13.0"></script>
-<script src="js/app.js?v=27.13.0"></script>
+<script src="js/source.js?v=27.14.0"></script>
+<script src="js/db.js?v=27.14.0"></script>
+<script src="js/app.js?v=27.14.0"></script>
 <script>
 /* 版本号显示：桌面侧栏 .ver-num 与移动端 .ver-float 统一从 APP_VER 读取 */
 (function () {
-  var v = 'v' + (window.APP_VER || '27.13.0');
+  var v = 'v' + (window.APP_VER || '27.14.0');
   var num = document.querySelector('.ver-num');
   if (num) num.textContent = v.slice(1);
   var fl = document.getElementById('verFloat');

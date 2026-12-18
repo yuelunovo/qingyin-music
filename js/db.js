@@ -7,6 +7,8 @@
   // urls：直链解析结果缓存（短 TTL），避免每次播放都等 6-10s 的上游解析
   var STORES = ['tracks', 'covers', 'lyrics', 'search', 'chunks', 'urls'];
   var db = null;
+  // 每个段库的删除代数：取消/删除后，任何在途的 putSpan 都不能再把僵尸字节写回来
+  var EPOCH = Object.create(null);
 
   function open() {
     if (db) return Promise.resolve(db);
@@ -70,26 +72,65 @@
       });
     },
 
-    /* ---------------- 分段缓存 ----------------
-       每首歌切成固定大小的段，逐段下载逐段落库；弱网断在中途，重进可续传。
-       key 形如 "netease:12345:0"，按 key 前缀聚合。 */
+    /* ---------------- 统一字节流存储 ----------------
+       v27.14.0：播放与缓存共用同一份 IndexedDB 字节段，不再各走一条流。
+       · 新段按绝对字节偏移存：{id: "<segKey>@<start>", s, e, buf, total, at}
+         —— 任意长度（含不足一段的尾部）都能立刻落库，网络中断不丢字节。
+       · 兼容旧版固定段：{id: "<segKey>:<i>", i, buf, total, at}
+       · getChunks 返回归一化、去重叠、按偏移升序的行，可直接拼成 Blob。 */
+    LEGACY_SEG: 512 * 1024,
     chunkKey: function (key, idx) { return key + ':' + idx; },
+    spanKey: function (key, start) { return key + '@' + start; },
 
-    getChunks: function (key) {
+    /* 归一化 + 去重叠：任意来源写入的字节只保留一份，拼接后绝不错位 */
+    normalizeRows: function (rows, size) {
+      var unit = size || DB.LEGACY_SEG;
+      var list = (rows || []).map(function (r) {
+        var len = r.buf ? (r.buf.byteLength || r.buf.size || 0) : 0;
+        var s = (typeof r.s === 'number') ? r.s : (typeof r.i === 'number' ? r.i * unit : 0);
+        return { id: r.id, s: s, e: s + len, len: len, buf: r.buf, total: Number(r.total) || 0, at: r.at || 0, i: r.i };
+      }).filter(function (r) { return r.len > 0; })
+        .sort(function (a, b) { return a.s - b.s || a.at - b.at; });
+      var out = [], cursor = 0;
+      list.forEach(function (r) {
+        if (r.e <= cursor) return;
+        var buf = r.buf, s = r.s, e = r.e;
+        if (s < cursor) {
+          var cut = cursor - s;
+          buf = buf.slice ? buf.slice(cut) : null;
+          if (!buf) return;
+          s = cursor;
+        }
+        if (!buf) return;
+        out.push({ id: r.id, s: s, e: e, i: Math.floor(s / unit), buf: buf, total: r.total, at: r.at });
+        cursor = e;
+      });
+      return out;
+    },
+
+    rawChunks: function (key) {
       return DB.all('chunks').then(function (rows) {
-        return rows.filter(function (r) { return r.id.indexOf(key + ':') === 0; })
-          .sort(function (a, b) { return a.i - b.i; });
+        return rows.filter(function (r) {
+          return r && r.id && (r.id.indexOf(key + ':') === 0 || r.id.indexOf(key + '@') === 0);
+        });
       });
     },
 
-    /* 一次事务写入一段，避免每段各开一次事务在弱网/移动端卡顿 */
-    putChunks: function (key, parts, total) {
+    getChunks: function (key) {
+      return DB.rawChunks(key).then(function (rows) { return DB.normalizeRows(rows); });
+    },
+
+    /* 立刻落库一段任意长度的字节（流式边收边存的核心）。返回 Promise 供下载循环背压等待。 */
+    putSpan: function (key, start, buf, total) {
+      if (!buf || !buf.byteLength) return Promise.resolve();
+      var epoch = EPOCH[key] || 0;
       return open().then(function (d) {
+        if ((EPOCH[key] || 0) !== epoch) return;  // 期间已取消/删除，丢弃在途写入
         return new Promise(function (resolve, reject) {
           var t = d.transaction('chunks', 'readwrite');
-          var st = t.objectStore('chunks');
-          parts.forEach(function (p) {
-            st.put({ id: DB.chunkKey(key, p.i), i: p.i, buf: p.buf, total: total, at: Date.now() });
+          t.objectStore('chunks').put({
+            id: DB.spanKey(key, start), s: start, e: start + buf.byteLength,
+            buf: buf, total: Number(total) || 0, at: Date.now()
           });
           t.oncomplete = function () { resolve(); };
           t.onerror = function () { reject(t.error); };
@@ -98,26 +139,52 @@
       });
     },
 
-    /* 已落库分段的进度快照：{count, bytes, total, maxIdx}。
+    /* 一次事务写入多段（兼容旧调用） */
+    putChunks: function (key, parts, total) {
+      var epoch = EPOCH[key] || 0;
+      return open().then(function (d) {
+        if ((EPOCH[key] || 0) !== epoch) return;
+        return new Promise(function (resolve, reject) {
+          var t = d.transaction('chunks', 'readwrite');
+          var st = t.objectStore('chunks');
+          parts.forEach(function (p) {
+            var start = typeof p.s === 'number' ? p.s : p.i * DB.LEGACY_SEG;
+            st.put({ id: DB.spanKey(key, start), s: start, e: start + p.buf.byteLength,
+              buf: p.buf, total: Number(total) || 0, at: Date.now() });
+          });
+          t.oncomplete = function () { resolve(); };
+          t.onerror = function () { reject(t.error); };
+          t.onabort = function () { reject(t.error); };
+        });
+      });
+    },
+
+    /* 字节流真相：总长、已落库唯一字节数、从 0 开始的连续可用字节数（精确断点） */
+    getStreamState: function (key) {
+      return DB.getChunks(key).then(function (rows) {
+        var total = 0, bytes = 0, contiguousEnd = 0;
+        rows.forEach(function (r) {
+          bytes += (r.e - r.s);
+          if (r.total > total) total = r.total;
+          if (r.s <= contiguousEnd && r.e > contiguousEnd) contiguousEnd = r.e;
+        });
+        return { count: rows.length, bytes: bytes, total: total, contiguousEnd: contiguousEnd, rows: rows };
+      });
+    },
+
+    /* 已落库分段的进度快照：{count, bytes, total, maxIdx, contiguousEnd}。
        作为缓存进度的唯一真相源——切歌/DOM 重建后据此恢复，不依赖内存态。 */
     getChunksInfo: function (key, partSize) {
-      return DB.getChunks(key).then(function (rows) {
-        var size = partSize || 512 * 1024;
-        var bytes = 0, total = 0, maxIdx = -1;
-        rows.forEach(function (r) {
-          var seg = 0;
-          if (r.buf) seg = r.buf.byteLength || (r.buf.size || 0);
-          if (!seg) seg = size;
-          bytes += seg;
-          if (r.total > total) total = r.total;
-          if (typeof r.i === 'number' && r.i > maxIdx) maxIdx = r.i;
-        });
-        return { count: rows.length, bytes: bytes, total: total, maxIdx: maxIdx };
+      return DB.getStreamState(key).then(function (st) {
+        var size = partSize || DB.LEGACY_SEG;
+        return { count: st.count, bytes: st.bytes, total: st.total,
+          maxIdx: Math.floor(st.contiguousEnd / size) - 1, contiguousEnd: st.contiguousEnd };
       });
     },
 
     delChunks: function (key) {
-      return DB.getChunks(key).then(function (rows) {
+      EPOCH[key] = (EPOCH[key] || 0) + 1;
+      return DB.rawChunks(key).then(function (rows) {
         if (!rows.length) return 0;
         return open().then(function (d) {
           return new Promise(function (resolve, reject) {

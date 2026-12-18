@@ -241,26 +241,49 @@
     var size = NET.partSize;
     var tries = weak ? 3 : 2;
     var knownTotal = Number(o.total) || 0;
+    var resumeBytes = Math.max(0, Number(o.resumeBytes) || 0);
 
     var done = Object.create(null);       // 调用方传入的已有段
-    var committed = Object.create(null);  // 本次已确认落库（含传入段）
+    var committed = Object.create(null);  // 本次已确认落库的整段
     (have || []).forEach(function (i) { if (i >= 0 && i === (i | 0)) { done[i] = true; committed[i] = true; } });
-
-    function contiguousEnd() { var p = 0; while (committed[p]) p++; return p; }
-    function committedBytes(total) {
-      var b = 0;
-      Object.keys(committed).forEach(function (i) {
-        var seg = total ? Math.min(size, Math.max(0, total - i * size)) : size;
-        b += seg;
-      });
-      return b;
-    }
-    function reportProgress(total) {
+    // 真实断点用"精确连续字节数"维护，绝不按整段取整跳过非对齐尾部
+    var contiguous = Math.max(resumeBytes, (have || []).reduce(function (m, i) {
+      return (i >= 0 && i === (i | 0)) ? Math.max(m, (i + 1) * size) : m;
+    }, 0));
+    function startByte() { return contiguous; }
+    function reportProgress(absBytes, total) {
       if (!onProgress || !total) return;
-      var pct = Math.min(100, Math.round(committedBytes(total) / total * 100));
+      var pct = Math.min(100, Math.round(absBytes / total * 100));
       if (pct > lastPct) { lastPct = pct; onProgress(pct); }
     }
     var lastPct = -1;
+
+    /* 把 [baseAbs, baseAbs+buf.length) 按 size 边界切块，边收边提交（await 落库 Promise 做背压）。
+       onPart(i, buf, total, absStart) 第 4 参给绝对偏移，支持任意非对齐断点。 */
+    function commitOne(idx, part, total, abs) {
+      if (committed[idx]) return Promise.resolve();
+      return Promise.resolve(onPart ? onPart(idx, part, total, abs) : null)
+        .catch(function () {})
+        .then(function () {
+          if (abs <= contiguous && abs + part.byteLength > contiguous) contiguous = abs + part.byteLength;
+          // 只有填满整段才计入 committed；不足一段的尾部靠 contiguous 精确续传
+          if (part.byteLength >= size - (abs % size)) committed[idx] = true;
+          reportProgress(contiguous, total);
+        });
+    }
+    function commitBuffer(baseAbs, buf, total) {
+      var chain = Promise.resolve(), off = 0, abs = baseAbs;
+      while (off < buf.byteLength) {
+        var idx = Math.floor(abs / size);
+        var take = Math.min(buf.byteLength - off, size - (abs % size));
+        var part = buf.slice(off, off + take), partAbs = abs;
+        off += take; abs += take;
+        chain = chain.then((function (i, p, a) {
+          return function () { return commitOne(i, p, total, a); };
+        })(idx, part, partAbs));
+      }
+      return chain;
+    }
 
     /* 解析响应：判断服务端是否真的认了 Range。
        请求了 Range 但返回 200（服务端忽略 Range）→ 收到的是从 0 开始的完整文件，
@@ -271,30 +294,33 @@
       var ranged = r.status === 206 && m;
       var total = ranged ? Number(m[1]) : (Number(r.headers.get('Content-Length')) || 0);
       if (!total) total = knownTotal;
-      return { ranged: ranged, total: total, effectiveStart: ranged ? requestStart : 0 };
+      var effStart = ranged ? requestStart : 0;
+      var rm = cr.match(/bytes\s+\d+-(\d+)\//);
+      // 期望响应字节数：用于识别"服务端声明了长度却提前 FIN"的假成功（极弱网常见）
+      var expected = ranged && rm ? (Number(rm[1]) - effStart + 1) : (total ? Math.max(0, total - effStart) : 0);
+      return { ranged: ranged, total: total, effectiveStart: effStart, expected: expected };
     }
 
-    /* 无 AbortController 的老 WebView 兜底：普通 Range fetch，拿 ArrayBuffer 一次性切段 */
+    /* 无 AbortController 的老 WebView 兜底：普通 Range fetch，拿 ArrayBuffer 后立刻切段落库 */
     function plainFetch(start) {
       var headers = start > 0 ? { Range: 'bytes=' + start + '-' } : {};
       return fetch(url, { headers: headers, cache: 'default' }).then(function (r) {
         if (!r.ok && r.status !== 206 && r.status !== 200) { var e = new Error('HTTP ' + r.status); e.status = r.status; throw e; }
         var info = parseRange(r, start);
         var p = r.arrayBuffer ? r.arrayBuffer() : r.blob().then(blobBuffer);
-        return p.then(function (buf) { return { buf: buf, total: info.total, start: info.effectiveStart }; });
+        return p.then(function (buf) { return { buf: buf, total: info.total, start: info.effectiveStart, expected: info.expected }; });
       });
     }
 
     /* 单连接流式读取：stall watchdog 只在"长时间无数据"时 abort，不按总时长掐断。
-       onBytes(absoluteBytes, total) 每读到一批数据就回调，用于实时进度（单调递增）。 */
-    function streamFetch(start, onBytes) {
+       v27.14.0 治根：不再把整个响应缓在内存等下载完才落库——每收满一段就立刻 commit，
+       连接被掐断/用户取消时还能把不足一段的尾部也 flush 出去，一个字节都不浪费。 */
+    function streamFetch(start, commit) {
       if (typeof AbortController === 'undefined') return plainFetch(start);
       var ctrl = new AbortController();
       var lastData = Date.now();
       var stallMs = weak ? 75000 : 40000;
       var wd = setInterval(function () { if (Date.now() - lastData > stallMs) ctrl.abort(); }, 5000);
-      // 外部取消（用户点"取消缓存"）：把外部 signal 的 abort 接到本次 fetch。
-      // 只 abort 不做重试标记，重试判断在 attempt().catch 里统一处理。
       var ext = o && o.signal;
       function abortAll() { try { ctrl.abort(); } catch (e) {} }
       if (ext) {
@@ -315,59 +341,104 @@
           var p = r.arrayBuffer ? r.arrayBuffer() : r.blob().then(blobBuffer);
           return p.then(function (buf) { cleanup(); return { buf: buf, total: total, start: effStart }; });
         }
-        var reader = r.body.getReader(), parts = [], got = 0;
-        function pump() {
-          return reader.read().then(function (res) {
-            if (res.done) { cleanup(); return { buf: concatParts(parts, got), total: total, start: effStart }; }
-            parts.push(res.value); got += res.value.length; lastData = Date.now();
-            // 实时进度：已下绝对字节 = 实际起点 + 本次已读；单调不倒退
-            if (onBytes && total) onBytes(effStart + got, total);
-            return pump();
-          });
-        }
-        return pump();
+        var reader = r.body.getReader();
+        return commit.start(effStart, total).then(function () {
+          function pump() {
+            return reader.read().then(function (res) {
+              if (res.done) {
+                cleanup();
+                return commit.flush(true).then(function () {
+                  // 声明长度还没收齐却收到 EOF：不是下载完成，是连接被提前掐断，交给重试从断点续
+                  if (info.expected && commit.received < info.expected) {
+                    var e = new Error('SHORT_READ'); e.shortRead = true; throw e;
+                  }
+                  return { total: total, start: effStart, done: true };
+                });
+              }
+              lastData = Date.now();
+              return commit.push(res.value).then(pump);
+            }).catch(function (e) {
+              // 连接中断/abort：把内存里不足一段的尾部立刻落库，再抛出交给重试/取消逻辑
+              cleanup();
+              return commit.flush(true).then(function () { throw e; }, function () { throw e; });
+            });
+          }
+          return pump();
+        });
       }, function (e) { cleanup(); throw e; });
     }
 
     function attempt(n) {
-      var start = contiguousEnd() * size;
+      var start = startByte();
       // 已有段已覆盖整个文件：无需任何网络请求，直接完成（省一次往返，弱网尤甚）
       if (knownTotal && start >= knownTotal) {
         if (onProgress) onProgress(100);
         return Promise.resolve({ total: knownTotal, failed: [] });
       }
-      // 实时进度回调：用绝对字节算百分比，只有比已上报值大才更新（严格单调）
-      function onBytes(absBytes, total) {
-        if (!onProgress || !total) return;
-        var pct = Math.min(100, Math.round(absBytes / total * 100));
-        if (pct > lastPct) { lastPct = pct; onProgress(pct); }
+      var flushed = start, pending = [], pendingLen = 0, curTotal = knownTotal;
+      var streamCommit = {
+        received: 0,
+        start: function (effStart, total) {
+          curTotal = total || curTotal;
+          // 请求了续传但服务端返回 200（忽略 Range）：旧字节作废，从头覆盖
+          if (start > 0 && effStart === 0) {
+            Object.keys(committed).forEach(function (i) { delete committed[i]; });
+            pending = []; pendingLen = 0; flushed = 0; contiguous = 0; lastPct = -1;
+          } else flushed = effStart;
+          return Promise.resolve();
+        },
+        push: function (chunk) {
+          streamCommit.received += chunk.byteLength;
+          pending.push(chunk); pendingLen += chunk.byteLength;
+          var chain = Promise.resolve();
+          while (pendingLen >= size) {
+            var take = Math.min(pendingLen, size - (flushed % size));
+            var buf = takePending(take), abs = flushed;
+            flushed += take;
+            var idx = Math.floor(abs / size);
+            chain = chain.then((function (i, p, a) {
+              return function () { return commitOne(i, p, curTotal, a); };
+            })(idx, buf, abs));
+          }
+          return chain;
+        },
+        flush: function () {
+          if (pendingLen <= 0) return Promise.resolve();
+          var buf = takePending(pendingLen), abs = flushed;
+          flushed += buf.byteLength;
+          var idx = Math.floor(abs / size);
+          return commitOne(idx, buf, curTotal, abs);
+        }
+      };
+      function takePending(n) {
+        var parts = [], left = n;
+        while (left > 0 && pending.length) {
+          var b = pending[0];
+          if (b.byteLength <= left) { parts.push(b); pending.shift(); left -= b.byteLength; }
+          else { parts.push(b.slice(0, left)); pending[0] = b.slice(left); left = 0; }
+        }
+        pendingLen -= n;
+        return concatParts(parts, n);
       }
-      return streamFetch(start, onBytes).then(function (out) {
+      return streamFetch(start, streamCommit).then(function (out) {
         var total = out.total || knownTotal;
-        var buf = out.buf;
-        // 请求了续传(start>0)但服务端没认 Range(out.start=0)→拿到完整文件：
-        // 旧段可能已过期（如签名刷新），清空 committed 用新数据全部覆盖，避免拼出混合损坏音频。
-        if (start > 0 && out.start === 0) {
-          Object.keys(committed).forEach(function (i) { delete committed[i]; });
-          lastPct = -1; // 从头计进度（这次是完整文件，覆盖后即完整）
+        // 无 ReadableStream 兜底路径：整块返回时也要立刻逐段落库 + 尾部落库
+        if (out.buf && out.buf.byteLength) {
+          if (start > 0 && out.start === 0) {
+            Object.keys(committed).forEach(function (i) { delete committed[i]; });
+            contiguous = 0; lastPct = -1;
+          }
+          return commitBuffer(out.start || 0, out.buf, total).then(function () {
+            if (out.expected && out.buf.byteLength < out.expected) throw new Error('SHORT_READ');
+            return { total: total, failed: [] };
+          });
         }
-        var baseIdx = Math.floor(out.start / size);
-        var segs = Math.ceil(buf.byteLength / size);
-        for (var k = 0; k < segs; k++) {
-          var idx = baseIdx + k;
-          if (committed[idx]) continue;
-          var part = buf.slice(k * size, Math.min((k + 1) * size, buf.byteLength));
-          if (!part.byteLength) continue;
-          // onPart 可能异步落库；即使本次调用方失败，段仍在 committed，重试不会重复下载它
-          if (onPart) onPart(idx, part, total);
-          committed[idx] = true;
-        }
-        reportProgress(total);
+        reportProgress(Math.max(flushed, start), total);
         return { total: total, failed: [] };
       }).catch(function (e) {
-        // 用户主动取消：不再重试、不做续传，直接以 CANCELLED 结束整条链。
+        // 用户主动取消：不再重试、不做续传，已落库字节全部保留。
         if (o && o.signal && o.signal.aborted) return { total: knownTotal, failed: 'CANCELLED' };
-        // 连接被掐断/异常：已落库的段保留。还有重试次数就从新续传点继续，不清零。
+        // 连接被掐断/异常：已落库的段保留。还有重试次数就从精确已落库字节继续，不清零。
         if (n >= tries) return { total: knownTotal, failed: 'INCOMPLETE' };
         var wait = Math.min(5000, 1200 * n) + Math.random() * 250;
         return sleep(wait).then(function () { return attempt(n + 1); });
