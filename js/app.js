@@ -287,6 +287,16 @@
   window.QYChart = { load: loadWeeklyChart, weekKey: weekKey };
   window.QYCacheTest = { cacheKey: cacheKey, isCached: isCached, thumbUrl: thumbUrl, getCoverUrl: coverUrl };
   window.QYCoverTest = { fail: coverFailed }; // 供探针验证破图降级
+  /* v27.15.0 验收钩子：供无头浏览器驱动真实播放/缓存路径，验证播放与缓存解耦 */
+  window.QYPlayTest = {
+    play: function (t) { play(t); },
+    playOnline: function (t) { return playOnline(t); },
+    cacheTrack: function (t, silent, auto) { return cacheTrack(t, silent, auto); },
+    buildOfflineEntries: buildOfflineEntries,
+    refreshCache: refreshCache,
+    state: function () { return { src: audio.src, currentTime: audio.currentTime, paused: audio.paused,
+      streamPlay: S.streamPlay, cachingKeys: Object.keys(S.cachingKeys), streams: Object.keys(S.streams) }; }
+  };
 
   /* ---------------- 主题 ----------------
      只切换 html[data-theme]，CSS 里用变量覆盖配色；不重建 DOM，正在播放不受影响。 */
@@ -563,32 +573,204 @@
     bindList($('#view'));
   }
 
-  function renderOffline() {
-    // 关键：渲染与点击查找必须用同一份 meta 数组。
-    // cacheRows 的 id 是复合键（source:id），而 meta.id 是纯 id，混用会导致 findTrack 匹配失败。
-    var list = S.cacheRows.map(function (t) { return t.meta || t; });
-    S.lastList = list.slice();
-    var bytes = 0;
-    S.cacheRows.forEach(function (t) { bytes += (t.blob && t.blob.size) || 0; });
-    $('#view').innerHTML = '<div class="section"><div class="section-head"><h2>离线缓存<small>' +
-      S.cacheRows.length + ' 首 · ' + (bytes / 1048576).toFixed(1) + ' MB</small></h2>' +
-      (S.cacheRows.length ? '<button class="more" id="clearCache">清空缓存</button>' : '') + '</div>' +
-      '<p style="color:var(--muted);font-size:12px;margin:-4px 0 16px">缓存的歌曲与搜索过的关键词都保存在本机浏览器，断网也能搜到、能听。自动缓存：' +
-      (S.autoCache ? '<button id="toggleAuto" style="color:var(--accent)">已开启</button>' : '<button id="toggleAuto" style="color:var(--warn)">已关闭</button>') + '</p>' +
-      trackList(list, { cachedView: true, emptyTitle: '还没有缓存歌曲', emptyText: '点击歌曲右侧的下载按钮，或播放后自动缓存。' }) + '</div>';
-    bindList($('#view'));
-    var cc = $('#clearCache');
-    if (cc) cc.onclick = function () {
-      if (!confirm('确定清空所有已缓存歌曲？此操作不可撤销。')) return;
-      CacheDB.clear('tracks').then(function () { return refreshCache(); }).then(function () {
-        renderView(); updateCounts(); toast('缓存已清空');
+  /* 离线列表数据源（v27.15.0）：
+     不再只列"完整缓存行"，而是把三类本地宝藏都列出来——
+       ① 完整缓存（tracks store）
+       ② 正在缓存（S.cacheTasks / S.streams 进行中任务）
+       ③ 部分缓存（段库有字节但未下完，缓存中断/听了半首）
+     进度统一从段库 getStreamState 取（唯一真相源），切歌/重建 DOM 都不丢。 */
+  function buildOfflineEntries() {
+    var entries = [];
+    var metaById = Object.create(null);
+    // 收集所有可用的曲目元信息，供从 segKey 反查
+    function remember(t) {
+      if (!t || !t.id) return;
+      var s = t.s || 'tencent';
+      metaById[s + ':' + t.id] = t;
+    }
+    S.cacheRows.forEach(function (r) {
+      remember(r.meta);
+      remember(r);
+    });
+    S.recent.forEach(remember);
+    S.library.forEach(remember);
+    (S.results || []).forEach(remember);
+    (S.lastList || []).forEach(remember);
+    Object.keys(S.cacheTasks || {}).forEach(function (k) {
+      var task = S.cacheTasks[k];
+      if (task && task.t) remember(task.t);
+    });
+    S.favorites.forEach(remember);
+
+    var seen = Object.create(null);
+    // ① 完整缓存
+    S.cacheRows.forEach(function (r) {
+      var meta = r.meta || r;
+      var id = r.id;  // source:id
+      seen[id] = true;
+      entries.push({
+        id: id, meta: meta, pct: 100, status: 'complete',
+        pctLabel: '已缓存', bytes: (r.blob && r.blob.size) || 0,
+        from: r.from || ''
       });
-    };
-    var ta = $('#toggleAuto');
-    if (ta) ta.onclick = function () {
-      S.autoCache = !S.autoCache; save('qy.autocache', S.autoCache); renderView();
-      toast(S.autoCache ? '已开启播放后自动缓存' : '已关闭自动缓存');
-    };
+    });
+    // ② 进行中任务
+    Object.keys(S.cacheTasks || {}).forEach(function (k) {
+      var task = S.cacheTasks[k];
+      if (!task || task.done) return;
+      var meta = task.t || metaById[k];
+      if (!meta) return;
+      seen[k] = true;
+      entries.push({
+        id: k, meta: meta, pct: (S.cachingPcts && S.cachingPcts[k]) || 0,
+        status: 'caching', pctLabel: '缓存中', bytes: task.bytes || 0,
+        segKey: task.segKey
+      });
+    });
+    // ③ 段库里尚未登记为完整缓存的（部分缓存）
+    return CacheDB.streamKeys().then(function (keys) {
+      return Promise.all(keys.map(function (segKey) {
+        var baseKey = String(segKey).replace(/#.*$/, '');  // 去音质维度 → source:id
+        if (seen[baseKey]) return null;
+        return CacheDB.getStreamState(segKey).then(function (st) {
+          if (!st.bytes || st.bytes < 10000) return null;
+          var meta = metaById[baseKey];
+          if (!meta) {
+            // 段库有字节但内存里没有 meta（刷新过页面）：用最小占位，至少可见可续传
+            var parts = baseKey.split(':');
+            meta = { id: parts.slice(1).join(':'), s: parts[0], n: '缓存中的歌曲', a: '点击续传或播放', d: 0 };
+          }
+          seen[baseKey] = true;
+          var pct = st.total ? Math.min(99, Math.round(st.contiguousEnd / st.total * 100)) : 0;
+          return {
+            id: baseKey, meta: meta, pct: pct, status: 'partial',
+            pctLabel: st.total ? '部分 ' + pct + '%' : '部分缓存', bytes: st.bytes,
+            segKey: segKey
+          };
+        });
+      }));
+    }).then(function (list) {
+      list.forEach(function (e) { if (e) entries.push(e); });
+      // 完整缓存排前，其次缓存中，最后部分缓存
+      var rank = { complete: 0, caching: 1, partial: 2 };
+      entries.sort(function (a, b) { return (rank[a.status] || 9) - (rank[b.status] || 9); });
+      return entries;
+    });
+  }
+
+  function renderOffline() {
+    // 渲染与点击查找必须用同一份 meta 数组（meta.id 是纯 id，复合键在 entry.id）。
+    return buildOfflineEntries().then(function (entries) {
+      if (S.view !== 'offline') return;
+      var keepTop = $('#view').scrollTop;
+      var list = entries.map(function (e) { return e.meta; });
+      S.lastList = list.slice();
+      S.offlineEntries = entries;
+      var bytes = entries.reduce(function (s, e) { return s + (e.bytes || 0); }, 0);
+      var completeCount = entries.filter(function (e) { return e.status === 'complete'; }).length;
+      var activeCount = entries.length - completeCount;
+      var subtitle = entries.length + ' 首 · ' + (bytes / 1048576).toFixed(1) + ' MB' +
+        (activeCount ? ' · ' + activeCount + ' 首待完成' : '');
+      $('#view').innerHTML = '<div class="section"><div class="section-head"><h2>离线缓存<small>' +
+        subtitle + '</small></h2>' +
+        (completeCount ? '<button class="more" id="clearCache">清空缓存</button>' : '') + '</div>' +
+        '<p style="color:var(--muted);font-size:12px;margin:-4px 0 16px">缓存的歌曲与搜索过的关键词都保存在本机浏览器，断网也能搜到、能听。正在缓存或部分缓存的歌也在下方，联网后可续传。自动缓存：' +
+        (S.autoCache ? '<button id="toggleAuto" style="color:var(--accent)">已开启</button>' : '<button id="toggleAuto" style="color:var(--warn)">已关闭</button>') + '</p>' +
+        offlineListHTML(entries) + '</div>';
+      bindOfflineList($('#view'));
+      $('#view').scrollTop = keepTop;
+      // 离线视图：把进行中任务的实时进度也画到离线行上（与列表行进度互不冲突）
+      syncOfflineProgress();
+      var cc = $('#clearCache');
+      if (cc) cc.onclick = function () {
+        if (!confirm('确定清空所有已缓存歌曲？此操作不可撤销。')) return;
+        Promise.all([CacheDB.clear('tracks'), CacheDB.clear('chunks')]).then(function () {
+          refreshCache().then(function () {
+            renderView(); updateCounts(); toast('缓存已清空');
+          });
+        });
+      };
+      var ta = $('#toggleAuto');
+      if (ta) ta.onclick = function () {
+        S.autoCache = !S.autoCache; save('qy.autocache', S.autoCache); renderView();
+        toast(S.autoCache ? '已开启播放后自动缓存' : '已关闭自动缓存');
+      };
+    });
+  }
+
+  /* 离线列表专用行：完整缓存显示"已缓存"，进行中/部分缓存显示进度与状态。
+     点击主体播放（在线走原生流、离线播已缓存部分），右侧按钮：完整=删除，其它=续传/取消。 */
+  function offlineListHTML(entries) {
+    if (!entries.length) return emptyState('还没有缓存歌曲', '点击歌曲右侧的下载按钮，或播放后自动缓存。');
+    return '<div class="track-list"><div class="track-head"><span>#</span><span>标题</span><span>专辑</span><span class="t-time">本地进度</span><span></span></div>' +
+      entries.map(function (e, i) {
+        var t = e.meta;
+        var playing = S.current && t.id === S.current.id && (t.s || 'tencent') === (S.current.s || 'tencent');
+        var badge = e.status === 'complete'
+          ? '<span class="t-badge">已缓存</span>'
+          : '<span class="t-badge" data-off-badge="' + e.id + '" style="color:var(--accent)">' + esc(e.pctLabel) + '</span>';
+        var act = e.status === 'complete'
+          ? '<button data-act="uncache" aria-label="删除缓存" title="删除缓存"><svg><use href="#i-trash"/></svg></button>'
+          : '<button class="cache-btn caching" data-act="offcache" data-off-key="' + esc(e.id) + '" aria-label="管理缓存" title="点击续传或取消" style="--pct:' + e.pct + '"><svg><use href="#i-download"/></svg><span class="cache-pct">' + e.pct + '%</span></button>';
+        return '<div class="track-row' + (playing ? ' playing' : '') + '" data-id="' + esc(t.id) + '" data-source="' + esc(t.s || 'tencent') + '" data-i="' + i + '" data-off-status="' + e.status + '">' +
+          '<span class="t-idx"><span class="num">' + String(i + 1).padStart(2, '0') + '</span><svg><use href="#i-play"/></svg></span>' +
+          '<span class="t-main">' + coverHTML(t) +
+            '<span style="min-width:0"><span class="t-name" style="display:block">' + esc(t.n) + sourceBadge(t) + badge + '</span>' +
+            '<span class="t-artist" style="display:block">' + esc(t.a || '未知歌手') + '</span></span></span>' +
+          '<span class="t-album">' + esc(t.al || '—') + '</span>' +
+          '<span class="t-time">' + (e.status === 'complete' ? '100%' : e.pct + '%') + '</span>' +
+          '<span class="t-act">' + act + '</span></div>';
+      }).join('') + '</div>';
+  }
+
+  /* 离线视图里实时刷新"缓存中/部分缓存"行的进度环与百分比。
+     只改已存在的行，不重建 DOM（重建会打断点击/滚动）。 */
+  function syncOfflineProgress() {
+    if (S.view !== 'offline') return;
+    var entries = S.offlineEntries || [];
+    entries.forEach(function (e) {
+      if (e.status === 'complete') return;
+      var row = $('.track-row[data-source="' + (e.meta.s || 'tencent') + '"][data-id="' + String(e.meta.id).replace(/"/g, '\\"') + '"]');
+      if (!row) return;
+      var pct = (S.cachingPcts && S.cachingPcts[e.id]) || e.pct || 0;
+      var btn = row.querySelector('[data-act="offcache"]');
+      if (btn) {
+        btn.style.setProperty('--pct', pct);
+        var label = btn.querySelector('.cache-pct');
+        if (label) label.textContent = pct + '%';
+      }
+      var badge = row.querySelector('[data-off-badge]');
+      if (badge) badge.textContent = (e.status === 'caching' ? '缓存中 ' : '部分 ') + pct + '%';
+    });
+  }
+
+  function bindOfflineList(root) {
+    $$('.track-row', root).forEach(function (row) {
+      row.addEventListener('click', function (e) {
+        var btn = e.target.closest('[data-act]');
+        var t = findTrack(row.dataset.id, row.dataset.source);
+        if (!t) return;
+        if (btn) {
+          e.stopPropagation();
+          var act = btn.dataset.act;
+          if (act === 'uncache') {
+            var k = (t.s || 'tencent') + ':' + t.id;
+            CacheDB.del('tracks', k).then(function () { return CacheDB.delChunks(segKeyFor(t, isBiliSource(t))); })
+              .then(function () { return refreshCache(); }).then(function () { renderView(); updateCounts(); toast('已删除缓存：' + t.n); });
+          } else if (act === 'offcache') {
+            // 进行中→取消确认；部分缓存→续传
+            var key = btn.getAttribute('data-off-key');
+            var task = (S.cacheTasks || {})[key];
+            if (task && !task.done) toggleCache(t);
+            else cacheTrack(t);
+          }
+          return;
+        }
+        var list = S.lastList;
+        S.queue = list.slice();
+        play(t);
+      });
+    });
   }
 
   function renderSearch() {
@@ -809,17 +991,32 @@
     syncProgress();
   }
 
-  /* 在线播放：缓存缺失/损坏时的统一回退路径 */
+  /* 在线播放：v27.15.0 治根——走浏览器原生流式缓冲，不依赖 JS 下载器。
+     极弱网下浏览器的 media 栈自带 Range/缓冲/码率自适应，远胜 JS 拼 Blob：
+       · 播放与缓存彻底解耦：audio.src 只指向同源直链，缓存慢/停/失败都不影响出声；
+       · 不点缓存也能听（不再必须先下满 256KB 才出声）；
+       · 已缓存的字节仍会在 play() 里优先用本地 Blob（离线秒开、省流量），
+         只有"无完整缓存"才走这里，字节不浪费。 */
   function playOnline(track) {
     if (!S.online) { toast('该歌曲尚未缓存，离线无法播放'); return; }
-    setStatus('加载中…');
-    meta(track).then(function (m) {
+    setStatus('在线播放 · 缓冲中…');
+    // 播放走原生流，清掉旧的渐进 Blob 状态，避免 ended/error/seek 还按"部分缓存"逻辑处理
+    S.streamPlay = null;
+    return meta(track).then(function (m) {
       if (S.current !== track) return;
-      audio.src = m.url;
+      if (!m || !m.url) {
+        toast('无法获取播放地址（可点 B站完整版）');
+        setStatus('音源不可用');
+        return;
+      }
+      // 网易云裸 CDN 走同源代理，规避弱网 WebView 的 CORS/重定向/TLS 握手失败
+      audio.src = proxyAudioUrl(m.url);
       audio.play().catch(function () {
         updatePlayerMeta();
         toast('播放失败，点击播放重试');
       });
+      // 有网就后台补缓存（缓冲充足才启动，waiting 自动暂停），听完一遍基本能缓存完
+      if (S.autoCache) scheduleAutoCache();
     }).catch(function (e) {
       if (S.current !== track) return;
       // v27.9.0：不再自动删歌。无直链只如实提示，可手动点"B站完整版"换源
@@ -887,11 +1084,13 @@
         if (S.current !== track) return;  // 校验期间用户切歌了，丢弃这次结果
         if (ok) {
           playBlob(row.blob, row.from === 'bilibili' ? 'B站完整版 · 离线' : '离线播放');
+          // 完整缓存也补一次后台缓存任务登记：让"已缓存"稳定出现在离线列表。
+          // 段库已被 startStream 完成时清空，这里仅补 UI 可见性，不再下载。
           return;
         }
-        // 缓存损坏/不完整：删掉坏缓存再接入统一字节流，避免下次点歌又播片段
+        // 缓存损坏/不完整：删掉坏缓存再走在线原生流，避免下次点歌又播片段
         dropBadCache(row, track);
-        if (S.online) { toast('缓存不完整，已改为流式加载'); playStream(track); }
+        if (S.online) { toast('缓存不完整，已改为在线播放'); playOnline(track); }
         else { toast('缓存已损坏，请联网后重新缓存'); setStatus('缓存已损坏 · 请联网重新缓存'); }
       });
     }).catch(function () { if (S.current === track) playStream(track); });
@@ -1279,11 +1478,13 @@
     MediaCtl.push(); // 节流推送播放进度到系统媒体控制中心
   });
   audio.addEventListener('ended', function () {
-    // 渐进 Blob 只覆盖已落库字节，播到尾部不等于整首结束：等后续段落库后自动续播
-    if (S.streamPlay && !S.streamPlay.complete && S.current && S.online) {
-      setStatus('缓冲中…');
-      scheduleAutoCache();
-      return;
+    // v27.15.0：播放源不再是渐进 Blob，播到尾部就是真正的结束。
+    // 在线原生流由浏览器缓冲到完整结束；离线部分缓存播的是已落库片段，播完如实提示。
+    if (S.streamPlay && !S.streamPlay.complete) {
+      // 兼容仍可能残留的渐进态：播完已缓存部分，在线则提示可以听完整版
+      if (S.current && S.online) setStatus('已播完缓存部分 · 联网可听完整版');
+      else if (S.current) toast('已播完已缓存部分，联网可听完整版');
+      S.streamPlay = null;
     }
     if (S.repeat === 'one') { audio.currentTime = 0; audio.play().catch(function () {}); return; }
     if (S.repeat === 'none' && S.index === S.queue.length - 1) { S.playing = false; return; }
@@ -1292,10 +1493,16 @@
   audio.addEventListener('error', function () {
     if (!audio.src) return;
     var src = audio.src;
-    // 渐进 Blob 读失败：不退回直连 URL（会割裂字节流），等更多字节后重建
+    // 离线部分缓存 Blob 读失败：缓存损坏，删掉坏缓存并如实提示，不再无限重试
     if (/^blob:/.test(src) && S.streamPlay) {
-      setStatus('缓冲重试中…');
-      scheduleAutoCache();
+      S.streamPlay = null;
+      if (S.current) {
+        var row0 = null;
+        CacheDB.get('tracks', activeCacheKey(S.current)).then(function (r) {
+          if (r && r.blob) return dropBadCache(r, S.current);
+        }).catch(function () {});
+      }
+      setStatus('缓存读取失败，请联网重新缓存');
       return;
     }
     // 熔断：同一地址连续失败超过阈值就停止，避免带时效签名的 B站 URL 失效后
@@ -1320,18 +1527,17 @@
         : meta(t, true);
       task.then(function (m) {
         if (S.current !== t) return;
-        audio.src = m.url;
+        audio.src = proxyAudioUrl(m.url);
         audio.play().catch(function () { setStatus('音源暂不可用，稍后重试'); });
       }).catch(function () { setStatus('音源暂不可用，稍后重试'); });
     }, S.weakNet ? 1200 * S.srcFailCount : 700);  // 弱网指数退避，给网络恢复时间
   });
 
-  /* 播放优先的"边听边缓存"（v27.12.0）。
-     v27.10.0 起自动缓存一播放就用 /api/stream 单连接拉完整首歌；弱网实测
-     26 秒只播了 11 秒（关闭自动缓存时 17 秒）——常驻下载把 audio 的 Range
-     请求饿死了。现在：缓冲余量 ≥15s 才启动缓存；播放 waiting 立即中止缓存，
-     但保留 IndexedDB 已落库分段；恢复播放后从断点续传。既保留边听边存，
-     又不让缓存牺牲播放流畅度。 */
+  /* 播放优先的"边听边缓存"（v27.15.0 重写）。
+     v27.14.0 把缓存塞进了播放路径（playStream→字节流→拼Blob），弱网下缓存慢=播放卡，
+     不缓存甚至听不了——根因是播放与缓存共用一条连接。现在播放走浏览器原生流，
+     缓存是纯后台任务：缓冲余量 ≥20s 才启动；播放 waiting 立即中止缓存但保留已落库
+     分段；恢复播放后从断点续传。缓存任务绝不碰 audio.src，因此再也拖累不了播放。 */
   function bufferedAhead() {
     try {
       if (!audio.buffered || !audio.buffered.length) return 0;
@@ -1345,7 +1551,7 @@
     var segKey = segKeyFor(t, isBiliSource(t));
     var task = S.streams[segKey];
     if (task && !task.done && task.auto) {
-      // 只暂停当前播放歌的字节流，其他歌的手动缓存互不干扰；已落库字节完整保留
+      // 只中止当前播放歌的后台缓存流，其他歌的手动缓存互不干扰；已落库字节完整保留
       task.userCancelled = false;
       if (task.ctrl) { try { task.ctrl.cancel(); } catch (e) {} }
       finishStream(task, 'cancelled');
@@ -1354,15 +1560,16 @@
   function scheduleAutoCache() {
     clearTimeout(audio._cacheTimer);
     var t = S.current;
-    if (!t || !S.online || audio.paused) return;
+    if (!t || !S.online || audio.paused || !S.autoCache) return;
     var segKey = segKeyFor(t, isBiliSource(t));
     if (isCached(t) || (S.streams[segKey] && !S.streams[segKey].done)) return;
     var tries = 0;
     function tryStart() {
-      if (S.current !== t || !S.online || audio.paused || isCached(t) ||
+      if (S.current !== t || !S.online || audio.paused || !S.autoCache || isCached(t) ||
           (S.streams[segKey] && !S.streams[segKey].done)) return;
-      if (bufferedAhead() < 15 && tries < 13) { tries++; audio._cacheTimer = setTimeout(tryStart, 1500); return; }
-      playStream(t);
+      if (bufferedAhead() < 20 && tries < 13) { tries++; audio._cacheTimer = setTimeout(tryStart, 1500); return; }
+      // 关键：只启动后台缓存，绝不重新加载音频（旧版这里调 playStream 会和播放打架）
+      cacheTrack(t, true, true);
     }
     audio._cacheTimer = setTimeout(tryStart, 600);
   }
@@ -1672,7 +1879,8 @@
       pct = mem || 0;
     }
     setCacheProgress(pct, t);
-    // 状态栏只在手动缓存时更新；播放共流自己维护"缓冲播放 X%"，避免互相覆盖
+    syncOfflineProgress();
+    // 状态栏只在手动缓存时更新；后台缓存自己维护进度，避免覆盖播放状态
     var task = (S.cacheTasks || {})[activeCacheKey(t)];
     if (sameTrack(t, S.current) && pct > 0 && task && !task.auto) setStatus('缓存 ' + pct + '%');
   }
@@ -1709,6 +1917,8 @@
       if (sameTrack(task.t, S.current)) setStatus('网络不稳，已保留进度 · 点缓存可续传');
       if (!task.silent) toast('已保留已下载部分，联网稳定后点缓存继续');
       updatePlayerMeta();
+      // 部分缓存也是本地宝藏：立即在离线列表可见（可续传/离线听已缓存部分）
+      if (S.view === 'offline') renderView();
     } else {
       setCacheProgress(null, task.t);
       updatePlayerMeta();
@@ -1827,69 +2037,25 @@
     return task.promise;
   }
 
-  /* 渐进式播放：只播段库里已落库的字节，播放源与缓存源是同一份数据。
-     每落库一段就按需要无缝扩展 Blob 并保留 currentTime，绝不出现"播到了但没缓存"或
-     "缓存了一部分却播不出来"的割裂。 */
-  function playBuffered(track, m, segKey, bili) {
-    var t = track, started = false, finished = false, playUrl = null, playTotal = 0;
-    var minStart = 256 * 1024;
-    function build(st, force) {
-      if (S.current !== t || finished) return;
-      var end = st.contiguousEnd;
-      if (end < 10000) return;
-      var a = audio, aDur = a.duration || 0;
-      var need = !started || force || (aDur && (a.currentTime >= aDur - 4 || a.ended));
-      if (!need) return;
-      var rows = st.rows.filter(function (r) { return r.e <= end; });
-      if (!rows.length) return;
-      var blob = new Blob(rows.map(function (r) { return r.buf; }), { type: 'audio/mpeg' });
-      if (blob.size < 10000) return;
-      var sameStream = S.streamPlay && S.streamPlay.segKey === segKey;
-      var at = (started || sameStream) ? (a.currentTime || 0) : 0;
-      var wasPlaying = started ? (!a.paused || a.ended) : true;
-      if (playUrl) URL.revokeObjectURL(playUrl);
-      playUrl = URL.createObjectURL(blob);
-      playTotal = st.total || playTotal;
-      S.streamPlay = { segKey: segKey, url: playUrl, end: end, total: playTotal, t: t, complete: false };
-      a.onloadedmetadata = function () {
-        a.onloadedmetadata = null;
-        if (S.current !== t) return;
-        if (at > 0) { try { a.currentTime = Math.min(at, Math.max(0, (a.duration || at) - 0.15)); } catch (e) {} }
-        if (wasPlaying) a.play().catch(function () {});
-      };
-      a.src = playUrl;
-      started = true;
-      if (playTotal) setStatus('缓冲播放 ' + Math.min(99, Math.round(end / playTotal * 100)) + '%');
-    }
+  /* 离线部分缓存播放：一次性把段库里已落库的连续字节拼成一个 Blob 播放。
+     v27.15.0 治根——旧版每落库一段就重建 Blob + 切 src + 回退 0.15s，
+     弱网下段来得碎，于是"一卡一卡"。现在只在点播这一刻拼一次，之后不再重建：
+     能听多少取决于已缓存比例，状态栏如实标注，联网后再点即走原生流听完整版。 */
+  function playPartialCached(track) {
+    var segKey = segKeyFor(track, isBiliSource(track));
     return CacheDB.getStreamState(segKey).then(function (st) {
-      if (S.current !== t) return;
-      if (st.contiguousEnd >= minStart || (st.total && st.contiguousEnd >= st.total * 0.5)) build(st, true);
-      else setStatus('缓冲中…');
-      return startStream(t, m, segKey, {
-        bili: bili, priority: 'cache', silent: true, auto: true,
-        onState: function (s) { build(s, false); },
-        onComplete: function (r) {
-          if (S.current !== t || finished) return;
-          finished = true;
-          if (r && r.blob && r.reason === 'complete') {
-            // 首次 metadata 还没就绪时 audio.paused 可能仍为 true（play() 尚未触发 play 事件），
-            // 不能据此判断用户不想播——换成最终完整 Blob 后应继续自动播放。
-            var at = audio.currentTime || 0;
-            if (playUrl) URL.revokeObjectURL(playUrl);
-            playUrl = URL.createObjectURL(r.blob);
-            S.streamPlay = { segKey: segKey, url: playUrl, end: r.blob.size, total: r.blob.size, t: t, complete: true };
-            audio.onloadedmetadata = function () {
-              audio.onloadedmetadata = null;
-              if (S.current !== t) return;
-              if (at > 0) { try { audio.currentTime = Math.min(at, Math.max(0, (audio.duration || at) - 0.15)); } catch (e) {} }
-            };
-            audio.src = playUrl;
-            audio.play().catch(function () {});
-            setStatus(bili ? 'B站完整版 · 已缓存' : '已缓存 · 离线可播');
-          }
-        }
-      });
-    });
+      if (S.current !== track) return;
+      if (!st.bytes || st.contiguousEnd < 10000) {
+        toast('该歌曲尚未缓存，离线无法播放');
+        setStatus('离线 · 未缓存');
+        return;
+      }
+      var rows = st.rows.filter(function (r) { return r.e <= st.contiguousEnd; });
+      if (!rows.length) { toast('该歌曲尚未缓存，离线无法播放'); return; }
+      var blob = new Blob(rows.map(function (r) { return r.buf; }), { type: 'audio/mpeg' });
+      var pct = st.total ? Math.round(st.contiguousEnd / st.total * 100) : 0;
+      playBlob(blob, '离线 · 已缓存约 ' + pct + '%');
+    }).catch(function () { if (S.current === track) toast('缓存读取失败'); });
   }
 
   function playBlob(blob, statusText) {
@@ -1900,19 +2066,13 @@
     audio.play().catch(function () {});
   }
 
-  /* 播放未完整缓存的歌：直接接入统一字节流，边下边播同时落库 */
+  /* 播放未完整缓存的歌：
+     v27.15.0 治根——在线一律走浏览器原生流式（playOnline），播放与缓存解耦，
+     不再因缓存下载慢/中断而卡住或听不了；离线才播段库里已落库的部分（playPartialCached）。
+     缓存由 scheduleAutoCache / 用户点缓存独立驱动，绝不阻塞播放。 */
   function playStream(track) {
-    if (!S.online) { toast('该歌曲尚未缓存，离线无法播放'); return; }
-    var bili = isBiliSource(track);
-    var segKey = segKeyFor(track, bili);
-    var sourceP = bili
-      ? Source.biliMeta(track).then(function (m) { return { url: m.url, dur: m.dur }; })
-      : meta(track);
-    return sourceP.then(function (m) {
-      if (S.current !== track) return;
-      if (!m || !m.url) { playOnline(track); return; }
-      return playBuffered(track, m, segKey, bili);
-    }).catch(function () { if (S.current === track) playOnline(track); });
+    if (!S.online) { playPartialCached(track); return Promise.resolve(); }
+    return playOnline(track);
   }
 
   /* 取消/删除缓存的二次确认：避免误点把已下载的字节清掉 */
@@ -1966,7 +2126,7 @@
         delete S.cachingPcts[key];
         delete S.streams[segKey];
         setCacheProgress(null, t);
-        if (S.streamPlay && S.streamPlay.segKey === segKey && !S.streamPlay.complete) playOnline(t);
+        // v27.15.0：播放已与缓存解耦，取消缓存不再碰 audio.src——原生流照常播放。
         return CacheDB.delChunks(segKey).then(function () { return refreshCache(); }).then(function () {
           updateCounts(); updatePlayerMeta(); renderView();
           if (!silent) toast('已取消缓存：' + t.n);

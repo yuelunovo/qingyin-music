@@ -182,6 +182,21 @@
       });
     },
 
+    /* 列出所有存在字节段的 segKey（去重）。供离线列表显示"部分缓存/缓存中"的歌：
+       即使用户只听了半首、或缓存中断，这些字节也是真实存在的宝藏，应可见可续传。 */
+    streamKeys: function () {
+      return DB.all('chunks').then(function (rows) {
+        var keys = Object.create(null);
+        (rows || []).forEach(function (r) {
+          if (!r || !r.id) return;
+          var at = r.id.indexOf('@'), colon = r.id.indexOf(':');
+          var cut = at > 0 ? at : colon;
+          if (cut > 0) keys[r.id.slice(0, cut)] = true;
+        });
+        return Object.keys(keys);
+      });
+    },
+
     delChunks: function (key) {
       EPOCH[key] = (EPOCH[key] || 0) + 1;
       return DB.rawChunks(key).then(function (rows) {
