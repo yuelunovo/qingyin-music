@@ -10,7 +10,7 @@
    用户会一直跑旧代码（改了像没改）。navigate 走网络优先，本段 inline 脚本
    每次都能拿到最新，发现 SW shell 缓存版本落后就强制注销+清缓存+重载一次。 */
 (function(){
-  var APP_VER = '27.15.0';
+  var APP_VER = '27.16.0';
   window.APP_VER = APP_VER;   // 供左下角版本号显示复用，单一数据源
   if (!('serviceWorker' in navigator)) return;
   try {
@@ -34,8 +34,41 @@
 })();
 </script>
 <link rel="manifest" href="manifest.webmanifest">
-<link rel="stylesheet" href="css/style.css?v=27.15.0">
+<link rel="stylesheet" href="css/style.css?v=27.16.0">
 <title>轻音 · 免费听歌</title>
+<script>
+/* 禁止下拉刷新（触摸兜底）：CSS overscroll-behavior 覆盖现代内核；
+   旧内核/部分定制 WebView 仍会把"到顶后继续下拉"识别成刷新手势，
+   这里在捕获阶段拦截越界下拉的 touchmove（只拦向下拉且已到顶的情况，不影响正常滚动/横滑/滑块）。 */
+(function(){
+  var sx = 0, sy = 0, tracking = false;
+  function atTop(el){
+    for (var n = el; n && n.nodeType === 1 && n !== document.body && n !== document.documentElement; n = n.parentElement) {
+      var st = getComputedStyle(n);
+      if (/(auto|scroll)/.test(st.overflowY) && n.scrollHeight > n.clientHeight + 1) {
+        return !(n.scrollTop > 0);   // 找到最近的可滚动容器：未到顶说明是正常滚动，放行
+      }
+    }
+    var se = document.scrollingElement || document.documentElement;
+    return !(se.scrollTop > 0);
+  }
+  document.addEventListener('touchstart', function(e){
+    if (e.touches.length !== 1) { tracking = false; return; }
+    var t = e.target;
+    if (t && t.closest && t.closest('input[type=range],textarea,select')) { tracking = false; return; }
+    sx = e.touches[0].clientX; sy = e.touches[0].clientY; tracking = true;
+  }, {passive: true});
+  document.addEventListener('touchmove', function(e){
+    if (!tracking || e.touches.length !== 1) return;
+    var dy = e.touches[0].clientY - sy, dx = e.touches[0].clientX - sx;
+    if (dy <= 4 || Math.abs(dx) > Math.abs(dy)) return;   // 只拦明确向下的竖滑
+    if (!atTop(e.target)) return;
+    if (e.cancelable) e.preventDefault();
+  }, {passive: false});
+  document.addEventListener('touchend', function(){ tracking = false; }, {passive: true});
+  document.addEventListener('touchcancel', function(){ tracking = false; }, {passive: true});
+})();
+</script>
 </head>
 <body>
 
@@ -88,7 +121,7 @@
     <div class="side-foot">
       <div class="net-chip" id="netChip"><span class="net-dot"></span><span id="netText">在线</span></div>
       <p class="side-note">免费 · 免登录 · 高质</p>
-      <p class="ver-line">版本 v<span class="ver-num">27.15.0</span></p>
+      <p class="ver-line">版本 v<span class="ver-num">27.16.0</span></p>
     </div>
   </aside>
 
@@ -255,7 +288,7 @@
   </footer>
 </div>
 
-<span class="ver-float" id="verFloat" aria-hidden="true">v27.15.0</span>
+<span class="ver-float" id="verFloat" aria-hidden="true">v27.16.0</span>
 
 <div class="toast" id="toast" role="status" aria-live="polite"></div>
 
@@ -264,13 +297,13 @@
    本地 / HTTP 部署留空即可，缓存会直连音源。 */
 window.QINGYIN_CACHE_WORKER = 'https://cache.yuelunovo.dpdns.org/';
 </script>
-<script src="js/source.js?v=27.15.0"></script>
-<script src="js/db.js?v=27.15.0"></script>
-<script src="js/app.js?v=27.15.0"></script>
+<script src="js/source.js?v=27.16.0"></script>
+<script src="js/db.js?v=27.16.0"></script>
+<script src="js/app.js?v=27.16.0"></script>
 <script>
 /* 版本号显示：桌面侧栏 .ver-num 与移动端 .ver-float 统一从 APP_VER 读取 */
 (function () {
-  var v = 'v' + (window.APP_VER || '27.15.0');
+  var v = 'v' + (window.APP_VER || '27.16.0');
   var num = document.querySelector('.ver-num');
   if (num) num.textContent = v.slice(1);
   var fl = document.getElementById('verFloat');
